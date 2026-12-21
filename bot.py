@@ -721,7 +721,7 @@ def main():
     app.add_handler(CommandHandler("leaderboard", leaderboard))
 
     app.add_handler(
-        MessageHandler(filters.PHOTO, add_character),
+        MessageHandler(filters.PHOTO & filters.CaptionRegex(r"^/add(?:@\w+)?(?:\s|$)"), add_character),
         group=0
     )
 
@@ -733,7 +733,6 @@ def main():
         group=1
     )
     app.add_handler(
-        MessageHandler(filters.PHOTO, add_character),
         group=0
     )
 
