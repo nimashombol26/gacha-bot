@@ -162,7 +162,7 @@ async def add_character(update, context):
     msg = update.message
 
     if user.id != OWNER_ID:
-        await msg.reply_text("⛔ Only the owner can add characters.")
+
         return
 
     match = re.match(
@@ -315,7 +315,7 @@ async def send_character(context, chat_id, character):
         db.commit()
         return False
 async def spawn(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message
+    msg = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
 
@@ -323,56 +323,78 @@ async def spawn(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("⛔ Only the bot owner can use Spawn.")
         return
 
-    if chat.type not in ("group", "supergroup"):
-        await msg.reply_text("🌸 Use Spawn inside a group.")
+    if chat.type == "private":
+        if len(context.args) != 2 or context.args[0].lower() != "all":
+            await msg.reply_text("Example: /spawn all 1")
+            return
+
+        try:
+            amount = int(context.args[1])
+        except ValueError:
+            await msg.reply_text("Please enter a valid number.")
+            return
+
+        if not 1 <= amount <= 20:
+            await msg.reply_text("Amount must be between 1 and 20.")
+            return
+
+        groups = db.execute(
+            "SELECT chat_id FROM groups_data"
+        ).fetchall()
+
+        if not groups:
+            await msg.reply_text("No registered groups found.")
+            return
+
+        await msg.reply_text(
+            f"🌸 Spawning {amount} character(s) in {len(groups)} groups..."
+        )
+
+        total = 0
+        for (chat_id,) in groups:
+            for _ in range(amount):
+                chosen = choose_character()
+                if chosen is None:
+                    await msg.reply_text("No characters available!")
+                    return
+
+                if await send_character(context, chat_id, chosen):
+                    total += 1
+
+        await msg.reply_text(
+            f"✅ SPAWN COMPLETE!\nCharacters spawned: {total}"
+        )
         return
 
-    parts = msg.text.split()
+    if chat.type not in ("group", "supergroup"):
+        return
 
-    if len(parts) != 2:
-        await msg.reply_text("Example: /Spawn 50")
+    if len(context.args) != 1:
+        await msg.reply_text("Example: /spawn 1")
         return
 
     try:
-        amount = int(parts[1])
+        amount = int(context.args[0])
     except ValueError:
         await msg.reply_text("Please enter a valid number.")
         return
 
-    if amount <= 0:
-        await msg.reply_text("The number must be greater than zero.")
+    if not 1 <= amount <= 20:
+        await msg.reply_text("Amount must be between 1 and 20.")
         return
-
-    characters = db.execute(
-        "SELECT id, name, photo FROM characters"
-    ).fetchall()
-
-    if not characters:
-        await msg.reply_text("📦 No characters have been added yet!")
-        return
-
-    await msg.reply_text(f"👑 Spawning {amount} characters...")
 
     sent = 0
-
     for _ in range(amount):
         chosen = choose_character()
-
         if chosen is None:
-            await msg.reply_text("📦 No characters available!")
+            await msg.reply_text("No characters available!")
             return
 
-        success = await send_character(context, chat.id, chosen)
-
-        if success:
+        if await send_character(context, chat.id, chosen):
             sent += 1
-        else:
-            break
 
     await msg.reply_text(
-        f"✅ SPAWN COMPLETE!\n\n"
-        f"Characters spawned: {sent}/{amount}\n"
-        "🌸 They will stay until claimed."
+        f"✅ SPAWN COMPLETE!\nCharacters spawned: {sent}/{amount}"
     )
 
 
