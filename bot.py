@@ -761,7 +761,26 @@ async def shombol_info(update, context):
         "برای دریافت جایزه روزانه بنویس: شانس شومبولی"
     )
 
-    await msg.reply_text(text)
+    keyboard = [[
+        InlineKeyboardButton(
+            "💳 خرید شومبول پس",
+            callback_data="buy_shombol_pass"
+        )
+    ]]
+
+    await msg.reply_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+
+async def buy_shombol_pass_callback(update, context):
+    query = update.callback_query
+    await query.answer()
+    await query.message.reply_text(
+        "🌸 درگاه پرداخت شومبول پس هنوز فعال نشده است.\n"
+        "به‌زودی امکان خرید فراهم می‌شود."
+    )
 
 
 async def shombol_daily(update, context):
@@ -946,6 +965,13 @@ def main():
         ),
         group=0
     )
+    app.add_handler(
+        CallbackQueryHandler(
+            buy_shombol_pass_callback,
+            pattern=r"^buy_shombol_pass$"
+        )
+    )
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
