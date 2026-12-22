@@ -6,7 +6,7 @@ import re
 import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-
+import jdatetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.error import RetryAfter
 from telegram.ext import (
@@ -116,16 +116,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+
 async def vip_command(update, context):
     if update.effective_user.id != OWNER_ID:
-        await update.effective_message.reply_text("⛔ Access denied!")
+        await update.effective_message.reply_text(
+            "⛔ فقط مدیر ربات اجازه استفاده از این دستور را دارد."
+        )
         return
 
     if len(context.args) != 1:
         await update.effective_message.reply_text(
-            "استفاده صحیح:\n"
-            "/Vip 8352844267\n"
-            "/Vip @username"
+            "نحوه استفاده:\n/Vip 8352844267\n/Vip @username"
         )
         return
 
@@ -135,7 +136,6 @@ async def vip_command(update, context):
         target_id = int(target)
     else:
         username = target.lstrip("@").lower()
-
         row = db.execute(
             """
             SELECT user_id FROM players
@@ -154,7 +154,7 @@ async def vip_command(update, context):
         target_id = row[0]
 
     now = int(datetime.now().timestamp())
-    expires_at = now + (7 * 24 * 60 * 60)
+    expires_at = now + 7 * 24 * 60 * 60
 
     try:
         db.execute(
@@ -165,7 +165,6 @@ async def vip_command(update, context):
             """,
             (now, target_id, now, now)
         )
-
         db.execute(
             """
             INSERT INTO pass_cycles
@@ -174,22 +173,53 @@ async def vip_command(update, context):
             """,
             (target_id, now, expires_at)
         )
-
         db.commit()
 
     except Exception:
         db.rollback()
         logging.exception("VIP activation failed")
         await update.effective_message.reply_text(
-            "⚠️ فعال‌سازی VIP ناموفق بود."
+            "⚠️ فعال‌سازی شومبول پس ناموفق بود."
         )
         return
 
-    await update.effective_message.reply_text(
-        f"🌸 Shombol Pass activated!\n"
-        f"👤 User ID: {target_id}\n"
-        f"⏳ Duration: 7 days"
+    expiry_gregorian = datetime.fromtimestamp(
+        expires_at, ZoneInfo("Asia/Tehran")
     )
+    expiry = jdatetime.datetime.fromgregorian(
+        datetime=expiry_gregorian
+    )
+    expiry_text = expiry.strftime("%Y/%m/%d")
+
+    await update.effective_message.reply_text(
+        "✅ شومبول پس با موفقیت فعال شد.\n"
+        f"👤 شناسه پلیر: {target_id}\n"
+        f"📅 تاریخ انقضا: {expiry_text}"
+    )
+
+    player_message = (
+        "🌸 تبریک! شومبول پس برای شما فعال شد.\n\n"
+        "🎁 هر روز یک کاراکتر Secret یا Mythical\n"
+        "🎬 شانس دریافت جایزه فیلم\n"
+        "⏳ مدت اعتبار: ۷ روز\n"
+        f"📅 تاریخ انقضا: {expiry_text}\n\n"
+        "برای دریافت جایزه روزانه بنویسید:\n"
+        "شانس شومبولی"
+    )
+
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text=player_message
+        )
+    except Exception:
+        logging.exception("Could not notify VIP player")
+        await update.effective_message.reply_text(
+            "⚠️ پس فعال شد، اما پیام خصوصی ارسال نشد. "
+            "ممکن است پلیر هنوز ربات را Start نکرده باشد."
+        )
+
+
 async def admin_panel(update, context):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Access denied!")
