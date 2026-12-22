@@ -126,7 +126,7 @@ async def vip_command(update, context):
 
     if len(context.args) != 1:
         await update.effective_message.reply_text(
-            "نحوه استفاده:\n/Vip 8352844267\n/Vip @username"
+            "نحوه استفاده:\\n/Vip 8352844267\\n/Vip @username"
         )
         return
 
@@ -154,25 +154,36 @@ async def vip_command(update, context):
         target_id = row[0]
 
     now = int(datetime.now().timestamp())
-    expires_at = now + 7 * 24 * 60 * 60
 
     try:
-        db.execute(
+        active_cycle = db.execute(
             """
-            UPDATE pass_cycles
-            SET expires_at=?
+            SELECT id, expires_at FROM pass_cycles
             WHERE user_id=? AND starts_at<=? AND expires_at>?
+            ORDER BY expires_at DESC
+            LIMIT 1
             """,
-            (now, target_id, now, now)
-        )
-        db.execute(
-            """
-            INSERT INTO pass_cycles
-            (user_id, starts_at, expires_at, film_awarded)
-            VALUES (?, ?, ?, 0)
-            """,
-            (target_id, now, expires_at)
-        )
+            (target_id, now, now)
+        ).fetchone()
+
+        if active_cycle:
+            cycle_id, old_expiry = active_cycle
+            expires_at = old_expiry + 7 * 24 * 60 * 60
+            db.execute(
+                "UPDATE pass_cycles SET expires_at=? WHERE id=?",
+                (expires_at, cycle_id)
+            )
+        else:
+            expires_at = now + 7 * 24 * 60 * 60
+            db.execute(
+                """
+                INSERT INTO pass_cycles
+                (user_id, starts_at, expires_at, film_awarded)
+                VALUES (?, ?, ?, 0)
+                """,
+                (target_id, now, expires_at)
+            )
+
         db.commit()
 
     except Exception:
@@ -192,31 +203,22 @@ async def vip_command(update, context):
     expiry_text = expiry.strftime("%Y/%m/%d")
 
     await update.effective_message.reply_text(
-        "✅ شومبول پس با موفقیت فعال شد.\n"
-        f"👤 شناسه پلیر: {target_id}\n"
-        f"📅 تاریخ انقضا: {expiry_text}"
-    )
-
-    player_message = (
-        "🌸 تبریک! شومبول پس برای شما فعال شد.\n\n"
-        "🎁 هر روز یک کاراکتر Secret یا Mythical\n"
-        "🎬 شانس دریافت جایزه فیلم\n"
-        "⏳ مدت اعتبار: ۷ روز\n"
-        f"📅 تاریخ انقضا: {expiry_text}\n\n"
-        "برای دریافت جایزه روزانه بنویسید:\n"
-        "شانس شومبولی"
+        "✅ ۷ روز به شومبول پس کاربر اضافه شد.\\n"
+        f"شناسه کاربر: {target_id}\\n"
+        f"تاریخ انقضا: {expiry_text}"
     )
 
     try:
         await context.bot.send_message(
             chat_id=target_id,
-            text=player_message
+            text=(
+                "🌸 شومبول پس شما فعال شد یا تمدید شد!\\n"
+                f"تاریخ انقضا: {expiry_text}"
+            )
         )
     except Exception:
-        logging.exception("Could not notify VIP player")
         await update.effective_message.reply_text(
-            "⚠️ پس فعال شد، اما پیام خصوصی ارسال نشد. "
-            "ممکن است پلیر هنوز ربات را Start نکرده باشد."
+            "⚠️ اشتراک تمدید شد، اما پیام خصوصی به کاربر ارسال نشد."
         )
 
 
