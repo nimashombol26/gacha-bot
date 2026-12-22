@@ -3,17 +3,22 @@ import sqlite3
 import random
 import logging
 import re
+import html
 import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import jdatetime
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo,
+    InlineQueryResultCachedPhoto, InlineQueryResultCachedVideo
+)
 from telegram.error import RetryAfter
 from telegram.ext import (
     Application,
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
+    InlineQueryHandler,
     ContextTypes,
     filters
 )
@@ -238,23 +243,141 @@ async def admin_panel(update, context):
     )
 
 
+async def gallery_inline_query(update, context):
+    query = update.inline_query
+    search = (query.query or "").strip().casefold()
+
+    rows = db.execute("""
+        SELECT id, name, photo, rarity, item_type, media_type
+        FROM characters
+        ORDER BY id
+    """).fetchall()
+
+    results = []
+
+    for item_id, name, file_id, rarity, item_type, media_type in rows:
+        if search and search not in name.casefold():
+            continue
+
+        is_edit = item_type == "edit"
+        kind = "Edit" if is_edit else "Character"
+
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "📋 اطلاعات آیتم",
+                callback_data=f"gallery_info:{item_id}"
+            )
+        ]])
+
+        result_id = f"gallery_{item_id}"
+        title = name[:64]
+        description = f"ID: {item_id} | {rarity} | {kind}"
+
+        if media_type == "video":
+            result = InlineQueryResultCachedVideo(
+                id=result_id,
+                video_file_id=file_id,
+                title=title,
+                description=description,
+                reply_markup=keyboard
+            )
+        else:
+            result = InlineQueryResultCachedPhoto(
+                id=result_id,
+                photo_file_id=file_id,
+                title=title,
+                description=description,
+                reply_markup=keyboard
+            )
+
+        results.append(result)
+
+        if len(results) >= 50:
+            break
+
+    await query.answer(
+        results=results,
+        cache_time=0,
+        is_personal=True
+    )
+
+
+async def gallery_info_callback(update, context):
+    query = update.callback_query
+
+    try:
+        item_id = int(query.data.split(":")[1])
+    except (ValueError, IndexError):
+        await query.answer("Invalid item ID.")
+        return
+
+    row = db.execute("""
+        SELECT id, name, rarity, item_type
+        FROM characters WHERE id = ?
+    """, (item_id,)).fetchone()
+
+    if not row:
+        await query.answer("Item not found.")
+        return
+
+    item_id, name, rarity, item_type = row
+    is_edit = item_type == "edit"
+
+    owners = db.execute("""
+        SELECT DISTINCT c.user_id, p.first_name, p.username
+        FROM collections c
+        LEFT JOIN players p ON p.user_id = c.user_id
+        WHERE c.character_id = ?
+        ORDER BY c.user_id
+    """, (item_id,)).fetchall()
+
+    kind = "Edit" if is_edit else "Photo"
+    heading = "🎬 Edit Information" if is_edit else "🖼 Character Information"
+
+    info = (
+        f"{heading}\n\n"
+        f"Name: {html.escape(name)}\n"
+        f"Rarity: {html.escape(rarity)}\n"
+        f"Type: {kind}\n\n"
+        "Who owns this:\n"
+    )
+
+    if owners:
+        for uid, first_name, username in owners:
+            display = "@" + username if username else (first_name or f"User {uid}")
+            info += f'• <a href="tg://user?id={uid}">{html.escape(display)}</a>\n'
+    else:
+        info += "Nobody yet"
+
+    try:
+        await context.bot.send_message(
+            chat_id=query.from_user.id,
+            text=info,
+            parse_mode="HTML",
+            disable_web_page_preview=True
+        )
+        await query.answer("Information sent to your private messages.")
+    except Exception:
+        await query.answer(
+            "Please start the bot privately first, then try again.",
+            show_alert=True
+        )
+
+
+
 async def show_characters(update, context):
-    if update.effective_user.id != OWNER_ID:
-        return
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "🔎 باز کردن گالری",
+            switch_inline_query_current_chat=""
+        )
+    ]])
 
-    rows = db.execute(
-        "SELECT id, name FROM characters ORDER BY id"
-    ).fetchall()
+    await update.message.reply_text(
+        "🌸 برای جست‌وجوی Characters و Edits روی دکمه زیر بزن:",
+        reply_markup=keyboard
+    )
 
-    if not rows:
-        await update.message.reply_text("No characters yet!")
-        return
-
-    result = "👑 CHARACTER DATABASE\n\n"
-    for char_id, name in rows:
-        result += f"ID: {char_id} | {name}\n"
-
-    await update.message.reply_text(result)
 
 
 async def leaderboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -342,7 +465,8 @@ async def add_character(update, context):
         "Epic",
         "Legendary",
         "Mythical",
-        "Secret"
+        "Secret",
+        "Ultra"
     ]
 
     if len(parts) == 2 and parts[-1].lower() in [
@@ -370,46 +494,34 @@ async def add_character(update, context):
         f"🌟 Rarity: {rarity}"
     )
 
-def choose_character():
+def choose_character(item_type=None):
     rarities = db.execute("""
-        SELECT rarity, weight
-        FROM rarity_weights
+        SELECT rarity, weight FROM rarity_weights
         WHERE weight > 0
     """).fetchall()
 
     available = []
-
     for rarity, weight in rarities:
-        characters = db.execute(
-            "SELECT id, name, photo FROM characters WHERE rarity = ?",
-            (rarity,)
-        ).fetchall()
+        rows = db.execute("""
+            SELECT id, name, photo, media_type
+            FROM characters
+            WHERE rarity = ?
+            AND (? IS NULL OR item_type = ?)
+        """, (rarity, item_type, item_type)).fetchall()
 
-        if characters:
-            available.append((rarity, weight, characters))
+        if rows:
+            available.append((weight, rows))
 
     if not available:
         return None
 
     selected = random.choices(
-        available,
-        weights=[item[1] for item in available],
-        k=1
+        available, weights=[x[0] for x in available], k=1
     )[0]
+    return random.choice(selected[1])
 
-    return random.choice(selected[2])
-    if not rows:
-        return None
-
-    chosen = random.choices(
-        rows,
-        weights=[row[3] for row in rows],
-        k=1
-    )[0]
-
-    return chosen[0], chosen[1], chosen[2]
 async def send_character(context, chat_id, character):
-    char_id, name, photo = character
+    char_id, name, photo, media_type = character
 
     rarity_row = db.execute(
         "SELECT rarity FROM characters WHERE id=?",
@@ -440,16 +552,25 @@ async def send_character(context, chat_id, character):
     try:
         while True:
             try:
-                sent_message = await context.bot.send_photo(
-                    chat_id=chat_id,
-                    photo=photo,
-                    caption=(
-                        "✨ A NEW CHARACTER APPEARED! ✨\n\n"
-                        "🌸 A mysterious character has appeared!\n\n"
-                        f"Rarity: {rarity.lower()}\n\n"
-                        "Use /claim YourGuess to catch it!"
-                    )
+                caption = (
+                    "✨ A NEW CHARACTER APPEARED! ✨\n\n"
+                    "🌸 A mysterious character has appeared!\n\n"
+                    f"Rarity: {rarity.lower()}\n\n"
+                    "Use /claim YourGuess to catch it!"
                 )
+
+                if media_type == "video":
+                    sent_message = await context.bot.send_video(
+                        chat_id=chat_id,
+                        video=photo,
+                        caption=caption
+                    )
+                else:
+                    sent_message = await context.bot.send_photo(
+                        chat_id=chat_id,
+                        photo=photo,
+                        caption=caption
+                    )
 
                 db.execute(
                     "UPDATE spawns SET message_id=? WHERE id=?",
@@ -552,6 +673,65 @@ async def spawn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await msg.reply_text(
         f"✅ SPAWN COMPLETE!\nCharacters spawned: {sent}/{amount}"
     )
+
+
+async def spawnfilm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+
+    if user.id != OWNER_ID:
+        await msg.reply_text("⛔ Only the bot owner can use Spawn.")
+        return
+
+    if chat.type == "private":
+        if len(context.args) != 2 or context.args[0].lower() != "all":
+            await msg.reply_text("Example: /spawnfilm all 1")
+            return
+        try:
+            amount = int(context.args[1])
+        except ValueError:
+            await msg.reply_text("Invalid number.")
+            return
+        if not 1 <= amount <= 20:
+            await msg.reply_text("Amount must be between 1 and 20.")
+            return
+
+        groups = db.execute("SELECT chat_id FROM groups_data").fetchall()
+        total = 0
+        for (chat_id,) in groups:
+            for _ in range(amount):
+                chosen = choose_character("edit")
+                if chosen and await send_character(context, chat_id, chosen):
+                    total += 1
+
+        await msg.reply_text(f"🎬 Edit spawn complete! Total: {total}")
+        return
+
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    if len(context.args) != 1:
+        await msg.reply_text("Example: /spawnfilm 1")
+        return
+
+    try:
+        amount = int(context.args[0])
+    except ValueError:
+        await msg.reply_text("Invalid number.")
+        return
+
+    if not 1 <= amount <= 20:
+        await msg.reply_text("Amount must be between 1 and 20.")
+        return
+
+    sent = 0
+    for _ in range(amount):
+        chosen = choose_character("edit")
+        if chosen and await send_character(context, chat.id, chosen):
+            sent += 1
+
+    await msg.reply_text(f"🎬 Edit spawn complete! Sent: {sent}")
 
 
 async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -671,7 +851,12 @@ async def show_collection_characters(update: Update, context: ContextTypes.DEFAU
     user_id = query.from_user.id
 
     rows = db.execute("""
-        SELECT DISTINCT characters.name, characters.photo
+        SELECT DISTINCT
+            characters.id,
+            characters.name,
+            characters.photo,
+            characters.media_type,
+            characters.rarity
         FROM collections
         JOIN characters
         ON characters.id = collections.character_id
@@ -687,6 +872,83 @@ async def show_collection_characters(update: Update, context: ContextTypes.DEFAU
     context.user_data["collection_index"] = 0
 
     await show_collection_page(query.message, context, user_id)
+
+
+async def show_collection_page(message, context, user_id, edit=False):
+    rows = context.user_data.get("collection_rows", [])
+
+    if not rows:
+        return
+
+    index = context.user_data.get("collection_index", 0)
+    index = max(0, min(index, len(rows) - 1))
+    context.user_data["collection_index"] = index
+
+    char_id, name, file_id, media_type, rarity = rows[index]
+
+    caption = (
+        f"📦 Your Collection\\n\\n"
+        f"🌸 {name}\\n"
+        f"⭐ Rarity: {rarity}\\n"
+        f"📄 {index + 1} / {len(rows)}"
+    )
+
+    buttons = []
+    if len(rows) > 1:
+        buttons.append([
+            InlineKeyboardButton("⬅️ Previous", callback_data="collection_prev"),
+            InlineKeyboardButton("Next ➡️", callback_data="collection_next")
+        ])
+
+    keyboard = InlineKeyboardMarkup(buttons) if buttons else None
+
+    if media_type == "video":
+        media = InputMediaVideo(media=file_id, caption=caption)
+        if edit:
+            await message.edit_media(media=media, reply_markup=keyboard)
+        else:
+            await message.reply_video(
+                video=file_id,
+                caption=caption,
+                reply_markup=keyboard
+            )
+    else:
+        media = InputMediaPhoto(media=file_id, caption=caption)
+        if edit:
+            await message.edit_media(media=media, reply_markup=keyboard)
+        else:
+            await message.reply_photo(
+                photo=file_id,
+                caption=caption,
+                reply_markup=keyboard
+            )
+
+
+async def collection_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    rows = context.user_data.get("collection_rows", [])
+    if not rows:
+        await query.message.reply_text("📦 Please open your collection again.")
+        return
+
+    index = context.user_data.get("collection_index", 0)
+
+    if query.data == "collection_next":
+        index = (index + 1) % len(rows)
+    elif query.data == "collection_prev":
+        index = (index - 1) % len(rows)
+
+    context.user_data["collection_index"] = index
+
+    await show_collection_page(
+        query.message,
+        context,
+        query.from_user.id,
+        edit=True
+    )
+
 
 async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -741,7 +1003,8 @@ RARITIES = [
     "Epic",
     "Legendary",
     "Mythical",
-    "Secret"
+    "Secret",
+    "Ultra"
 ]
 
 
@@ -823,12 +1086,11 @@ async def set_rarity_callback(
         f"✅ Character rarity changed to {rarity}!"
     )
 async def add_film(update, context):
-    msg = update.message
+    msg = update.effective_message
     user = update.effective_user
 
     if user.id != OWNER_ID:
         return
-
     if not msg or not msg.video:
         return
 
@@ -837,14 +1099,27 @@ async def add_film(update, context):
         msg.caption or "",
         re.IGNORECASE
     )
-
     if not match:
-        await msg.reply_text("Send a video with caption:\n/addfilm FilmName")
+        await msg.reply_text("Caption format: /addfilm FilmName")
         return
 
     title = match.group(1).strip()
-
     file_id = msg.video.file_id
+
+    exists = db.execute("""
+        SELECT id FROM characters
+        WHERE name = ? AND item_type = 'edit'
+    """, (title,)).fetchone()
+
+    if exists:
+        await msg.reply_text("An edit with this name already exists.")
+        return
+
+    db.execute("""
+        INSERT INTO characters
+        (name, photo, rarity, item_type, media_type)
+        VALUES (?, ?, 'Common', 'edit', 'video')
+    """, (title, file_id))
 
     db.execute(
         "INSERT INTO pass_films (title, file_id) VALUES (?, ?)",
@@ -852,7 +1127,10 @@ async def add_film(update, context):
     )
     db.commit()
 
-    await msg.reply_text(f"🎬 Film added successfully: {title}")
+    await msg.reply_text(
+        f"🎬 Edit added successfully: {title}\nRarity: Common"
+    )
+
 
 
 
@@ -1041,7 +1319,7 @@ async def set_bot_commands(app):
         BotCommand("start", "Start the bot"),
         BotCommand("claim", "Claim a character"),
         BotCommand("collection", "View your collection"),
-        BotCommand("characters", "View all characters"),
+        BotCommand("characters", "Browse characters and edits"),
         BotCommand("leaderboard", "Global leaderboard"),
         BotCommand("stats", "View bot statistics"),
     ]
@@ -1056,7 +1334,25 @@ async def set_bot_commands(app):
         scope=BotCommandScopeAllGroupChats()
     )
 def main():
-    app = Application.builder().token(TOKEN).post_init(set_bot_commands).build()
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .connect_timeout(60)
+        .read_timeout(60)
+        .write_timeout(60)
+        .pool_timeout(60)
+        .post_init(set_bot_commands)
+        .build()
+    )
+
+    app.add_handler(InlineQueryHandler(gallery_inline_query))
+    app.add_handler(
+        CallbackQueryHandler(
+            gallery_info_callback,
+            pattern=r"^gallery_info:\\d+$"
+        )
+    )
+
 
 
     app.add_handler(MessageHandler(filters.VIDEO & filters.CaptionRegex(r"^/addfilm(?:@\w+)?(?:\s|$)"), add_film), group=0)
@@ -1099,11 +1395,18 @@ def main():
             pattern="^my_characters$"
         )
     )
+    app.add_handler(
+        CallbackQueryHandler(
+            collection_page_callback,
+            pattern=r"^collection_(prev|next)$"
+        )
+    )
 
     app.add_handler(CommandHandler("admin", admin_panel))
     app.add_handler(CommandHandler("characters", show_characters))
     app.add_handler(CommandHandler("stats", bot_stats))
     app.add_handler(CommandHandler("spawn", spawn))
+    app.add_handler(CommandHandler("spawnfilm", spawnfilm))
     app.add_handler(CommandHandler("leaderboard", leaderboard))
 
     app.add_handler(
