@@ -4,6 +4,8 @@ import random
 import logging
 import re
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.error import RetryAfter
@@ -55,6 +57,51 @@ CREATE TABLE IF NOT EXISTS players (
     user_id INTEGER PRIMARY KEY,
     first_name TEXT NOT NULL,
     username TEXT
+);
+""")
+db.commit()
+
+# Shombol Pass database tables
+db.executescript("""
+CREATE TABLE IF NOT EXISTS pass_cycles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    starts_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    film_awarded INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pass_daily_claims (
+    user_id INTEGER NOT NULL,
+    claim_date TEXT NOT NULL,
+    cycle_id INTEGER NOT NULL,
+    character_id INTEGER NOT NULL,
+    claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, claim_date)
+);
+
+CREATE TABLE IF NOT EXISTS pass_films (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    file_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pass_film_awards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    cycle_id INTEGER NOT NULL,
+    film_id INTEGER NOT NULL,
+    awarded_at INTEGER NOT NULL,
+    UNIQUE (user_id, cycle_id)
+);
+
+CREATE TABLE IF NOT EXISTS pass_payment_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    provider_reference TEXT,
+    created_at INTEGER NOT NULL
 );
 """)
 db.commit()
@@ -666,6 +713,195 @@ async def set_rarity_callback(
     await query.edit_message_text(
         f"✅ Character rarity changed to {rarity}!"
     )
+async def add_film(update, context):
+    msg = update.message
+    user = update.effective_user
+
+    if user.id != OWNER_ID:
+        return
+
+    if not msg or not msg.video:
+        return
+
+    match = re.match(
+        r"/addfilm(?:@\w+)?\s+(.+)",
+        msg.caption or "",
+        re.IGNORECASE
+    )
+
+    if not match:
+        await msg.reply_text("Send a video with caption:\n/addfilm FilmName")
+        return
+
+    title = match.group(1).strip()
+
+    file_id = msg.video.file_id
+
+    db.execute(
+        "INSERT INTO pass_films (title, file_id) VALUES (?, ?)",
+        (title, file_id)
+    )
+    db.commit()
+
+    await msg.reply_text(f"🎬 Film added successfully: {title}")
+
+
+
+async def shombol_info(update, context):
+    msg = update.effective_message
+
+    text = (
+        "🌸 Shombol Pass 🌸\n\n"
+        "با خرید شومبول پس، به مدت ۷ روز از جوایز ویژه بهره‌مند شو!\n\n"
+        "🎁 هر روز: یک کاراکتر تصادفی Secret یا Mythical\n"
+        "🎬 جایزه فیلم: شانس روزانه ۵٪ و تضمین در روز هفتم، "
+        "در صورت موجود بودن فیلم\n"
+        "⏳ مدت اعتبار: ۷ روز\n"
+        "💰 قیمت: ۶۰٬۰۰۰ تومان\n\n"
+        "برای دریافت جایزه روزانه بنویس: شانس شومبولی"
+    )
+
+    await msg.reply_text(text)
+
+
+async def shombol_daily(update, context):
+    user = update.effective_user
+    msg = update.effective_message
+
+    now = int(datetime.now().timestamp())
+
+    cycle = db.execute(
+        """
+        SELECT id, starts_at, expires_at, film_awarded
+        FROM pass_cycles
+        WHERE user_id=? AND starts_at<=? AND expires_at>?
+        ORDER BY expires_at DESC LIMIT 1
+        """,
+        (user.id, now, now)
+    ).fetchone()
+
+    if not cycle:
+        await msg.reply_text(
+            "🌸 You don't have an active Shombol Pass!\n"
+            "Type شومبول پس to learn more."
+        )
+        return
+
+    cycle_id, starts_at, expires_at, film_awarded = cycle
+
+    tehran = ZoneInfo("Asia/Tehran")
+    today = datetime.now(tehran).date()
+    start_day = datetime.fromtimestamp(starts_at, tehran).date()
+    pass_day = (today - start_day).days + 1
+    claim_date = today.isoformat()
+
+    if pass_day < 1 or pass_day > 7:
+        await msg.reply_text("Your Shombol Pass is not in a valid claim period.")
+        return
+
+    already_claimed = db.execute(
+        "SELECT 1 FROM pass_daily_claims WHERE user_id=? AND claim_date=?",
+        (user.id, claim_date)
+    ).fetchone()
+
+    if already_claimed:
+        await msg.reply_text("🎁 You already claimed today's Shombol reward!")
+        return
+
+    available = db.execute(
+        """
+        SELECT id, name, photo
+        FROM characters c
+        WHERE c.rarity IN ('Secret', 'Mythical')
+        AND NOT EXISTS (
+            SELECT 1 FROM collections col
+            WHERE col.user_id=? AND col.character_id=c.id
+        )
+        """,
+        (user.id,)
+    ).fetchall()
+
+    if not available:
+        await msg.reply_text(
+            "🌸 You already own every Secret and Mythical character! "
+            "Please wait until new characters are added."
+        )
+        return
+
+    character = random.choice(available)
+    char_id, name, photo = character
+
+    film = None
+    db.execute("BEGIN")
+
+    try:
+        db.execute(
+            """
+            INSERT INTO pass_daily_claims
+            (user_id, claim_date, cycle_id, character_id, claimed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (user.id, claim_date, cycle_id, char_id, now)
+        )
+
+        db.execute(
+            """
+            INSERT INTO collections (chat_id, user_id, character_id)
+            VALUES (0, ?, ?)
+            """,
+            (user.id, char_id)
+        )
+
+        should_get_film = (
+            film_awarded == 0 and
+            (pass_day == 7 or (pass_day <= 6 and random.random() < 0.05))
+        )
+
+        if should_get_film:
+            films = db.execute(
+                "SELECT id, title, file_id FROM pass_films"
+            ).fetchall()
+
+            if films:
+                film = random.choice(films)
+                db.execute(
+                    """
+                    INSERT INTO pass_film_awards
+                    (user_id, cycle_id, film_id, awarded_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (user.id, cycle_id, film[0], now)
+                )
+                db.execute(
+                    "UPDATE pass_cycles SET film_awarded=1 WHERE id=?",
+                    (cycle_id,)
+                )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        logging.exception("Shombol daily reward failed")
+        await msg.reply_text("⚠️ Something went wrong. Please try again later.")
+        return
+
+    await msg.reply_photo(
+        photo=photo,
+        caption=(
+            f"🎉 Shombol daily reward!\n"
+            f"🌟 {name}\n"
+            f"Rarity: {db.execute('SELECT rarity FROM characters WHERE id=?', (char_id,)).fetchone()[0]}\n"
+            f"Pass day: {pass_day}/7"
+        )
+    )
+
+    if film:
+        await msg.reply_video(
+            video=film[2],
+            caption=f"🎬 Congratulations! Your pass film reward: {film[1]}"
+        )
+
+
 async def set_bot_commands(app):
     from telegram import (
         BotCommand,
@@ -695,6 +931,21 @@ def main():
     app = Application.builder().token(TOKEN).post_init(set_bot_commands).build()
 
 
+    app.add_handler(MessageHandler(filters.VIDEO & filters.CaptionRegex(r"^/addfilm(?:@\w+)?(?:\s|$)"), add_film), group=0)
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & filters.Regex(r"^\s*شانس شومبولی\s*$"),
+            shombol_daily
+        ),
+        group=0
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & filters.Regex(r"^\s*شومبول پس\s*$"),
+            shombol_info
+        ),
+        group=0
+    )
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
