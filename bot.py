@@ -166,6 +166,8 @@ async def vip_command(update, context):
             (target_id, now, now)
         ).fetchone()
 
+        was_active = active_cycle is not None
+
         if active_cycle:
             cycle_id, old_expiry = active_cycle
             expires_at = old_expiry + 7 * 24 * 60 * 60
@@ -212,8 +214,9 @@ async def vip_command(update, context):
         await context.bot.send_message(
             chat_id=target_id,
             text=(
-                "🌸 شومبول پس شما فعال شد یا تمدید شد!\\n"
-                f"تاریخ انقضا: {expiry_text}"
+                ("🌸 شومبول پس شما تمدید شد!\n" if was_active
+                 else "🌸 شومبول پس شما فعال شد!\n")
+                + f"تاریخ انقضا: {expiry_text}"
             )
         )
     except Exception:
