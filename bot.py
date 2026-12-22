@@ -4,7 +4,7 @@ import random
 import logging
 import re
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
@@ -116,6 +116,80 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def vip_command(update, context):
+    if update.effective_user.id != OWNER_ID:
+        await update.effective_message.reply_text("⛔ Access denied!")
+        return
+
+    if len(context.args) != 1:
+        await update.effective_message.reply_text(
+            "استفاده صحیح:\n"
+            "/Vip 8352844267\n"
+            "/Vip @username"
+        )
+        return
+
+    target = context.args[0].strip()
+
+    if target.isdigit():
+        target_id = int(target)
+    else:
+        username = target.lstrip("@").lower()
+
+        row = db.execute(
+            """
+            SELECT user_id FROM players
+            WHERE lower(ltrim(username, '@'))=?
+            LIMIT 1
+            """,
+            (username,)
+        ).fetchone()
+
+        if not row:
+            await update.effective_message.reply_text(
+                "❌ کاربر پیدا نشد. شناسه عددی او را وارد کن."
+            )
+            return
+
+        target_id = row[0]
+
+    now = int(datetime.now().timestamp())
+    expires_at = now + (7 * 24 * 60 * 60)
+
+    try:
+        db.execute(
+            """
+            UPDATE pass_cycles
+            SET expires_at=?
+            WHERE user_id=? AND starts_at<=? AND expires_at>?
+            """,
+            (now, target_id, now, now)
+        )
+
+        db.execute(
+            """
+            INSERT INTO pass_cycles
+            (user_id, starts_at, expires_at, film_awarded)
+            VALUES (?, ?, ?, 0)
+            """,
+            (target_id, now, expires_at)
+        )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        logging.exception("VIP activation failed")
+        await update.effective_message.reply_text(
+            "⚠️ فعال‌سازی VIP ناموفق بود."
+        )
+        return
+
+    await update.effective_message.reply_text(
+        f"🌸 Shombol Pass activated!\n"
+        f"👤 User ID: {target_id}\n"
+        f"⏳ Duration: 7 days"
+    )
 async def admin_panel(update, context):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("⛔ Access denied!")
@@ -975,7 +1049,7 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
-
+    app.add_handler(CommandHandler("vip", vip_command))
     app.add_handler(
         CallbackQueryHandler(
             set_rarity_callback,
