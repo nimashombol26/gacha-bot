@@ -732,17 +732,6 @@ def main():
         ),
         group=1
     )
-    app.add_handler(
-        group=0
-    )
-
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.GROUPS & ~filters.COMMAND,
-            count_messages
-        ),
-        group=1
-    )
 
     print("Gacha Bot is running!")
     app.run_polling()
