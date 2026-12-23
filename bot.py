@@ -264,7 +264,7 @@ db.commit()
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🌸 WELCOME TO GACHA! 🌸\n\n"
-        "Every 100 group messages, a character appears automatically.\n"
+        "Every 60 group messages, a character appears automatically.\n"
         "Use /claim CharacterName to catch a character.\n"
         "Use /collection to see your collection."
     )
@@ -809,7 +809,7 @@ async def send_character(context, chat_id, character):
                 )
                 db.commit()
 
-                return True
+                return spawn_id
 
             except RetryAfter as error:
                 wait = error.retry_after
@@ -1029,6 +1029,10 @@ async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db.execute(
         "UPDATE spawns SET claimed_by=? WHERE id=?",
         (user.id, spawn_id)
+    )
+    db.execute(
+        "UPDATE groups_data SET active_id=NULL, remaining=0 WHERE chat_id=? AND active_id=?",
+        (chat_id, spawn_id)
     )
     db.execute(
         """
@@ -1476,12 +1480,8 @@ async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     chat_id = update.effective_chat.id
 
-    if not msg or not msg.from_user:
+    if not msg or not msg.from_user or msg.from_user.is_bot:
         return
-
-    if msg.from_user.is_bot:
-        return
-
     if (msg.caption or "").lower().startswith("/add"):
         return
 
@@ -1490,12 +1490,49 @@ async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (chat_id,)
     )
 
-    row = db.execute(
-        "SELECT counter FROM groups_data WHERE chat_id=?",
+    counter, active_id, remaining = db.execute(
+        "SELECT counter, active_id, remaining FROM groups_data WHERE chat_id=?",
         (chat_id,)
     ).fetchone()
 
-    counter = row[0] + 1
+    if active_id is not None and remaining > 0:
+        if remaining <= 1:
+            spawn_row = db.execute(
+                """
+                SELECT s.message_id, c.item_type
+                FROM spawns s
+                JOIN characters c ON c.id = s.character_id
+                WHERE s.id=? AND s.claimed_by IS NULL
+                """,
+                (active_id,)
+            ).fetchone()
+
+            if spawn_row and spawn_row[0]:
+                item_label = "Edit" if spawn_row[1] == "edit" else "Character"
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=f"💨 This {item_label} has fled!",
+                        reply_to_message_id=spawn_row[0]
+                    )
+                except Exception:
+                    logging.exception("Could not update expired spawn message")
+
+            db.execute(
+                "DELETE FROM spawns WHERE id=? AND claimed_by IS NULL",
+                (active_id,)
+            )
+            db.execute(
+                "UPDATE groups_data SET active_id=NULL, remaining=0 WHERE chat_id=?",
+                (chat_id,)
+            )
+        else:
+            db.execute(
+                "UPDATE groups_data SET remaining=? WHERE chat_id=?",
+                (remaining - 1, chat_id)
+            )
+
+    counter += 1
 
     if counter >= 60:
         db.execute(
@@ -1505,19 +1542,24 @@ async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.commit()
 
         chosen = choose_character()
-
         if chosen is None:
             await msg.reply_text("📦 No characters added yet!")
             return
 
-        await send_character(context, chat_id, chosen)
-
+        spawn_id = await send_character(context, chat_id, chosen)
+        if spawn_id:
+            db.execute(
+                "UPDATE groups_data SET active_id=?, remaining=10 WHERE chat_id=?",
+                (spawn_id, chat_id)
+            )
+            db.commit()
     else:
         db.execute(
             "UPDATE groups_data SET counter=? WHERE chat_id=?",
             (counter, chat_id)
         )
         db.commit()
+
 RARITIES = [
     "Common",
     "Uncommon",
