@@ -1291,7 +1291,7 @@ async def rename_item(update, context):
     card_text = replied.caption or replied.text or ""
 
     match = re.search(
-        r"(?:🆔\\s*)?CODE\\s*\\n\\s*└\\s*(\\d+)",
+        r"(?:🆔\s*)?CODE\s*\n\s*└\s*(\d+)",
         card_text,
         re.IGNORECASE
     )
