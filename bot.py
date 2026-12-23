@@ -314,15 +314,15 @@ async def gallery_inline_query(update, context):
         item_icon = "🎞️" if item_type == "edit" else "🖼️"
 
         caption = (
-            "┏━━━━━━━━━━━━━━━━━━┓\\n"
-            f"     ⚔️ {html.escape(name.upper())} ⚔️\\n"
-            "┗━━━━━━━━━━━━━━━━━━┛\\n\\n"
-            f"💠 RARITY\\n"
-            f"   └ {html.escape(rarity.upper())}\\n\\n"
-            f"{item_icon} CATEGORY\\n"
-            f"   └ {item_label}\\n\\n"
-            "━━━━━━━━━━━━━━━━━━\\n\\n"
-            "👑 OWNED BY\\n"
+            "┏━━━━━━━━━━━━━━━━━━┓\n"
+            f"     ⚔️ {html.escape(name.upper())} ⚔️\n"
+            "┗━━━━━━━━━━━━━━━━━━┛\n\n"
+            f"💠 RARITY\n"
+            f"   └ {html.escape(rarity.upper())}\n\n"
+            f"{item_icon} CATEGORY\n"
+            f"   └ {item_label}\n\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "👑 OWNED BY\n"
         )
 
         if owners:
