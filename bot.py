@@ -1270,6 +1270,70 @@ async def add_film(update, context):
 
 
 
+
+async def rename_item(update, context):
+    msg = update.effective_message
+    user = update.effective_user
+
+    if not user or user.id != OWNER_ID:
+        return
+
+    if not msg.reply_to_message:
+        await msg.reply_text("Reply to an item's gallery card with /rename New Name")
+        return
+
+    new_name = " ".join(context.args).strip()
+    if not new_name:
+        await msg.reply_text("Usage: /rename New Name")
+        return
+
+    replied = msg.reply_to_message
+    card_text = replied.caption or replied.text or ""
+
+    match = re.search(
+        r"(?:🆔\\s*)?CODE\\s*\\n\\s*└\\s*(\\d+)",
+        card_text,
+        re.IGNORECASE
+    )
+
+    if not match:
+        await msg.reply_text("Could not find the item's CODE in the replied message.")
+        return
+
+    item_id = int(match.group(1))
+
+    item = db.execute(
+        "SELECT name, item_type FROM characters WHERE id = ?",
+        (item_id,)
+    ).fetchone()
+
+    if not item:
+        await msg.reply_text("Item code not found in the database.")
+        return
+
+    old_name, item_type = item
+
+    db.execute(
+        "UPDATE characters SET name = ? WHERE id = ?",
+        (new_name, item_id)
+    )
+
+    if item_type == "edit":
+        db.execute(
+            "UPDATE pass_films SET title = ? WHERE title = ?",
+            (new_name, old_name)
+        )
+
+    db.commit()
+
+    await msg.reply_text(
+        f"✅ Item renamed successfully!\\n"
+        f"Old name: {old_name}\\n"
+        f"New name: {new_name}\\n"
+        f"Code: {item_id}"
+    )
+
+
 async def shombol_info(update, context):
     msg = update.effective_message
 
@@ -1508,7 +1572,7 @@ def main():
         )
     )
 
-    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("rename", rename_item))\n    app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
     app.add_handler(CommandHandler("vip", vip_command))
