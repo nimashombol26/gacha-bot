@@ -714,64 +714,70 @@ async def spawn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+
 async def spawnfilm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
 
     if user.id != OWNER_ID:
-        await msg.reply_text("⛔ Only the bot owner can use Spawn.")
+        await msg.reply_text("Only the bot owner can use this command.")
         return
 
-    if chat.type == "private":
-        if len(context.args) != 2 or context.args[0].lower() != "all":
-            await msg.reply_text("Example: /spawnfilm all 1")
+    args = context.args
+    broadcast = bool(args and args[0].lower() == "all")
+
+    if broadcast:
+        if chat.type != "private" or len(args) != 2:
+            await msg.reply_text("Usage: /spawnfilm all 1 OR /spawnfilm all ichigo")
             return
-        try:
-            amount = int(context.args[1])
-        except ValueError:
-            await msg.reply_text("Invalid number.")
+        target = args[1]
+    else:
+        if chat.type not in ("group", "supergroup") or len(args) != 1:
+            await msg.reply_text("Usage: /spawnfilm 1 OR /spawnfilm ichigo")
             return
+        target = args[0]
+
+    try:
+        amount = int(target)
         if not 1 <= amount <= 20:
             await msg.reply_text("Amount must be between 1 and 20.")
             return
-
-        groups = db.execute("SELECT chat_id FROM groups_data").fetchall()
-        total = 0
-        for (chat_id,) in groups:
-            for _ in range(amount):
-                chosen = choose_character("edit")
-                if chosen and await send_character(context, chat_id, chosen):
-                    total += 1
-
-        await msg.reply_text(f"🎬 Edit spawn complete! Total: {total}")
-        return
-
-    if chat.type not in ("group", "supergroup"):
-        return
-
-    if len(context.args) != 1:
-        await msg.reply_text("Example: /spawnfilm 1")
-        return
-
-    try:
-        amount = int(context.args[0])
+        named_edit = None
     except ValueError:
-        await msg.reply_text("Invalid number.")
-        return
+        named_edit = db.execute("""
+            SELECT id, name, photo, media_type
+            FROM characters
+            WHERE item_type = 'edit' AND lower(name) = lower(?)
+            LIMIT 1
+        """, (target,)).fetchone()
 
-    if not 1 <= amount <= 20:
-        await msg.reply_text("Amount must be between 1 and 20.")
-        return
+        if not named_edit:
+            named_edit = db.execute("""
+                SELECT id, name, photo, media_type
+                FROM characters
+                WHERE item_type = 'edit' AND lower(name) LIKE lower(?)
+                ORDER BY id LIMIT 1
+            """, (f"%{target}%",)).fetchone()
 
-    sent = 0
-    for _ in range(amount):
-        chosen = choose_character("edit")
-        if chosen and await send_character(context, chat.id, chosen):
-            sent += 1
+        if not named_edit:
+            await msg.reply_text(f"Edit not found: {target}\nAdd it first using /addfilm.")
+            return
+        amount = 1
 
-    await msg.reply_text(f"🎬 Edit spawn complete! Sent: {sent}")
+    groups = (
+        [row[0] for row in db.execute("SELECT chat_id FROM groups_data").fetchall()]
+        if broadcast else [chat.id]
+    )
 
+    total = 0
+    for chat_id in groups:
+        for _ in range(amount):
+            chosen = named_edit if named_edit else choose_character("edit")
+            if chosen and await send_character(context, chat_id, chosen):
+                total += 1
+
+    await msg.reply_text(f"🎬 Edit spawn complete! Sent: {total}")
 
 async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
