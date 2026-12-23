@@ -283,6 +283,7 @@ async def admin_panel(update, context):
     )
 
 
+
 async def gallery_inline_query(update, context):
     query = update.inline_query
     search = (query.query or "").strip().casefold()
@@ -299,9 +300,38 @@ async def gallery_inline_query(update, context):
         if search and search not in name.casefold():
             continue
 
-        is_edit = item_type == "edit"
-        kind = "Edit" if is_edit else "Character"
+        kind = "edit" if item_type == "edit" else "photo"
 
+        owners = db.execute("""
+            SELECT DISTINCT c.user_id, p.first_name, p.username
+            FROM collections c
+            LEFT JOIN players p ON p.user_id = c.user_id
+            WHERE c.character_id = ?
+            ORDER BY c.user_id
+        """, (item_id,)).fetchall()
+
+        caption = (
+            f"Name: {html.escape(name)}\n"
+            f"Rarity: {html.escape(rarity)}\n"
+            f"Type: {kind}\n\n"
+            "Who own this:\n"
+        )
+
+        if owners:
+            for uid, first_name, username in owners:
+                display = "@" + username if username else (
+                    first_name or f"User {uid}"
+                )
+                line = (
+                    f'• <a href="tg://user?id={uid}">'
+                    f'{html.escape(display)}</a>\n'
+                )
+                if len(caption) + len(line) > 950:
+                    caption += "• ...\n"
+                    break
+                caption += line
+        else:
+            caption += "Nobody yet"
 
         result_id = f"gallery_{item_id}"
         title = name[:64]
@@ -312,18 +342,21 @@ async def gallery_inline_query(update, context):
                 id=result_id,
                 video_file_id=file_id,
                 title=title,
-                description=description
+                description=description,
+                caption=caption,
+                parse_mode="HTML"
             )
         else:
             result = InlineQueryResultCachedPhoto(
                 id=result_id,
                 photo_file_id=file_id,
                 title=title,
-                description=description
+                description=description,
+                caption=caption,
+                parse_mode="HTML"
             )
 
         results.append(result)
-
         if len(results) >= 50:
             break
 
@@ -332,7 +365,6 @@ async def gallery_inline_query(update, context):
         cache_time=0,
         is_personal=True
     )
-
 
 
 async def gallery_chosen_result(update, context):
