@@ -310,11 +310,19 @@ async def gallery_inline_query(update, context):
             ORDER BY c.user_id
         """, (item_id,)).fetchall()
 
+        item_label = "EDIT" if item_type == "edit" else "CHARACTER"
+        item_icon = "🎞️" if item_type == "edit" else "🖼️"
+
         caption = (
-            f"Name: {html.escape(name)}\n"
-            f"Rarity: {html.escape(rarity)}\n"
-            f"Type: {kind}\n\n"
-            "Who own this:\n"
+            "┏━━━━━━━━━━━━━━━━━━┓\\n"
+            f"     ⚔️ {html.escape(name.upper())} ⚔️\\n"
+            "┗━━━━━━━━━━━━━━━━━━┛\\n\\n"
+            f"💠 RARITY\\n"
+            f"   └ {html.escape(rarity.upper())}\\n\\n"
+            f"{item_icon} CATEGORY\\n"
+            f"   └ {item_label}\\n\\n"
+            "━━━━━━━━━━━━━━━━━━\\n\\n"
+            "👑 OWNED BY\\n"
         )
 
         if owners:
