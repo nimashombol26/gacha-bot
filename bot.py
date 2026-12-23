@@ -66,6 +66,45 @@ CREATE TABLE IF NOT EXISTS players (
 """)
 db.commit()
 
+
+# AUTO DATABASE MIGRATION
+def migrate_database():
+    columns = {
+        row[1] for row in db.execute("PRAGMA table_info(characters)").fetchall()
+    }
+
+    if "rarity" not in columns:
+        db.execute("ALTER TABLE characters ADD COLUMN rarity TEXT DEFAULT 'Common'")
+    if "item_type" not in columns:
+        db.execute("ALTER TABLE characters ADD COLUMN item_type TEXT DEFAULT 'character'")
+    if "media_type" not in columns:
+        db.execute("ALTER TABLE characters ADD COLUMN media_type TEXT DEFAULT 'photo'")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS rarity_weights (
+            rarity TEXT PRIMARY KEY,
+            weight REAL NOT NULL
+        )
+    """)
+
+    default_weights = [
+        ("Common", 49.9),
+        ("Uncommon", 25.0),
+        ("Rare", 13.0),
+        ("Epic", 7.0),
+        ("Legendary", 3.5),
+        ("Mythical", 1.2),
+        ("Secret", 0.3),
+        ("Ultra", 0.1),
+    ]
+    db.executemany(
+        "INSERT OR IGNORE INTO rarity_weights (rarity, weight) VALUES (?, ?)",
+        default_weights
+    )
+    db.commit()
+
+migrate_database()
+
 # Shombol Pass database tables
 db.executescript("""
 CREATE TABLE IF NOT EXISTS pass_cycles (
