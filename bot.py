@@ -1049,38 +1049,18 @@ async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 
-async def collection(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
 
-    total = db.execute("SELECT COUNT(*) FROM characters").fetchone()[0]
-    owned = db.execute("""
-        SELECT COUNT(DISTINCT character_id)
-        FROM collections WHERE user_id=?
-    """, (user_id,)).fetchone()[0]
+def collection_home_text(user_id):
+    total = db.execute(
+        'SELECT COUNT(*) FROM characters'
+    ).fetchone()[0]
+
+    owned = db.execute(
+        'SELECT COUNT(DISTINCT character_id) FROM collections WHERE user_id=?',
+        (user_id,)
+    ).fetchone()[0]
 
     percent = round(owned * 100 / total) if total else 0
-
-    favorite = db.execute("""
-        SELECT c.id, c.name, c.photo, c.media_type, c.rarity,
-               c.source_type, c.source_name
-        FROM favorites f
-        JOIN characters c ON c.id=f.character_id
-        WHERE f.user_id=?
-    """, (user_id,)).fetchone()
-
-    if favorite:
-        fid, name, file_id, media_type, rarity, stype, source = favorite
-        caption = (
-            f"⭐ ACTIVE FAVORITE\n\n"
-            f"🌸 {name}\n"
-            f"🔢 Code: #{fid}\n"
-            f"⭐ Rarity: {rarity}\n"
-            f"📚 {stype} · {source}"
-        )
-        if media_type == "video":
-            await update.message.reply_video(video=file_id, caption=caption)
-        else:
-            await update.message.reply_photo(photo=file_id, caption=caption)
 
     text = (
         "🌸 YOUR GACHA COLLECTION 🌸\n\n"
@@ -1089,61 +1069,178 @@ async def collection(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Choose a category:"
     )
 
-    keyboard = [
+    keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🎮 GAME", callback_data="colcat|GAME")],
         [InlineKeyboardButton("🎌 ANIME", callback_data="colcat|ANIME")]
-    ]
+    ])
+    return text, keyboard
 
-    await update.message.reply_text(
-        text, reply_markup=InlineKeyboardMarkup(keyboard)
-    )
+
+def collection_home_cover(user_id):
+    favorite = db.execute("""
+        SELECT c.id, c.name, c.photo, c.media_type, c.rarity,
+               c.source_type, c.source_name
+        FROM favorites f
+        JOIN characters c ON c.id=f.character_id
+        WHERE f.user_id=?
+    """, (user_id,)).fetchone()
+
+    if favorite and favorite[2]:
+        return favorite, favorite
+
+    cover = db.execute("""
+        SELECT c.id, c.name, c.photo, c.media_type, c.rarity,
+               c.source_type, c.source_name
+        FROM characters c
+        JOIN collections col ON col.character_id=c.id
+        WHERE col.user_id=? AND c.photo IS NOT NULL AND c.photo != ''
+        ORDER BY c.id
+        LIMIT 1
+    """, (user_id,)).fetchone()
+
+    return cover, favorite
+
+
+def collection_media(media_type, file_id, caption):
+    if media_type == "video":
+        return InputMediaVideo(media=file_id, caption=caption)
+    return InputMediaPhoto(media=file_id, caption=caption)
+
+
+async def collection_update(query, context, text, markup, media=None):
+    current = context.user_data.get("collection_current_media")
+
+    if media and media[1]:
+        target_type, target_file = media
+        target = (target_type or "photo", target_file)
+
+        if current != target:
+            await query.edit_message_media(
+                media=collection_media(target[0], target[1], text),
+                reply_markup=markup
+            )
+            context.user_data["collection_current_media"] = target
+        else:
+            await query.edit_message_caption(
+                caption=text[:1024],
+                reply_markup=markup
+            )
+        return
+
+    if current:
+        await query.edit_message_caption(
+            caption=text[:1024],
+            reply_markup=markup
+        )
+    else:
+        await query.edit_message_text(
+            text=text,
+            reply_markup=markup
+        )
+
+
+async def collection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text, keyboard = collection_home_text(user_id)
+    cover, favorite = collection_home_cover(user_id)
+
+    caption = text
+
+    if favorite:
+        caption = (
+            "⭐ ACTIVE FAVORITE\n"
+            f"🌸 {favorite[1]} · #{favorite[0]}\n"
+            f"⭐ Rarity: {favorite[4]}\n\n"
+            f"{text}"
+        )
+    elif cover:
+        caption = (
+            "🌸 YOUR COLLECTION\n"
+            f"⭐ Featured item: {cover[1]} · #{cover[0]}\n\n"
+            f"{text}"
+        )
+
+    if cover and cover[2]:
+        media_type = cover[3] or "photo"
+
+        if media_type == "video":
+            message = await update.message.reply_video(
+                video=cover[2],
+                caption=caption[:1024],
+                reply_markup=keyboard
+            )
+        else:
+            message = await update.message.reply_photo(
+                photo=cover[2],
+                caption=caption[:1024],
+                reply_markup=keyboard
+            )
+
+        context.user_data["collection_current_media"] = (
+            media_type, cover[2]
+        )
+    else:
+        message = await update.message.reply_text(
+            text,
+            reply_markup=keyboard
+        )
+        context.user_data["collection_current_media"] = None
+
+    context.user_data["collection_message_id"] = message.message_id
+    context.user_data["collection_category"] = None
+    context.user_data["collection_source"] = None
+    context.user_data["collection_page"] = 0
 
 
 async def collection_category_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    source_type = query.data.split("|", 1)[1]
+    category = query.data.split("|", 1)[1]
+    context.user_data["collection_category"] = category
+    context.user_data["collection_page"] = 0
 
     sources = db.execute("""
-        SELECT source_name, COUNT(*)
-        FROM characters
-        WHERE source_type=?
-        GROUP BY source_name
-        ORDER BY source_name
-    """, (source_type,)).fetchall()
+        SELECT c.source_name, COUNT(DISTINCT c.id)
+        FROM characters c
+        JOIN collections col ON col.character_id=c.id
+        WHERE col.user_id=? AND UPPER(c.source_type)=?
+        GROUP BY c.source_name
+        HAVING COUNT(DISTINCT c.id)>0
+        ORDER BY c.source_name COLLATE NOCASE
+    """, (query.from_user.id, category)).fetchall()
+
+    context.user_data["collection_sources"] = [
+        row[0] for row in sources
+    ]
 
     if not sources:
-        await query.edit_message_text("No sources found in this category.")
+        await collection_update(
+            query, context,
+            f"🌸 {category} COLLECTION\n\nNo items in this category yet.",
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("🏠 Home", callback_data="colhome")
+            ]])
+        )
         return
 
-    context.user_data["collection_type"] = source_type
-    context.user_data["collection_sources"] = [row[0] for row in sources]
+    buttons = [
+        [InlineKeyboardButton(
+            f"📚 {name} · {count}",
+            callback_data=f"colsource|{i}"
+        )]
+        for i, (name, count) in enumerate(sources)
+    ]
 
-    keyboard = []
-    for source_name, total in sources:
-        owned = db.execute("""
-            SELECT COUNT(DISTINCT c.id)
-            FROM characters c
-            JOIN collections col ON col.character_id=c.id
-            WHERE col.user_id=? AND c.source_type=? AND c.source_name=?
-        """, (query.from_user.id, source_type, source_name)).fetchone()[0]
-
-        percent = round(owned * 100 / total) if total else 0
-        keyboard.append([
-            InlineKeyboardButton(
-                f"{source_name} · {owned}/{total} ({percent}%)",
-                callback_data=f"colsource|{len(keyboard)}"
-            )
-        ])
-
-    keyboard.append([
-        InlineKeyboardButton("⬅️ Back", callback_data="colhome")
+    buttons.append([
+        InlineKeyboardButton("⬅️ Back", callback_data="colhome"),
+        InlineKeyboardButton("🏠 Home", callback_data="colhome")
     ])
 
-    await query.edit_message_text(
-        f"📚 {source_type} SOURCES\n\nChoose a source:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
+    await collection_update(
+        query, context,
+        f"🌸 {category} COLLECTION\n\nChoose a source:",
+        InlineKeyboardMarkup(buttons)
     )
 
 
@@ -1156,80 +1253,89 @@ async def collection_source_callback(update: Update, context: ContextTypes.DEFAU
         sources = context.user_data.get("collection_sources", [])
         source_name = sources[index]
     except (ValueError, IndexError):
-        await query.edit_message_text("Please open Collection again.")
+        await collection_update(
+            query, context,
+            "Please open Collection again.",
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("🏠 Home", callback_data="colhome")
+            ]])
+        )
         return
 
     context.user_data["collection_source"] = source_name
     context.user_data["collection_page"] = 0
+    await collection_show_items(query, context)
 
-    await show_collection_source_page(query.message, context, query.from_user.id)
 
-
-async def show_collection_source_page(message, context, user_id, edit=False):
-    source_type = context.user_data.get("collection_type")
+async def collection_show_items(query, context):
+    user_id = query.from_user.id
+    category = context.user_data.get("collection_category", "GAME")
     source_name = context.user_data.get("collection_source")
-    page = context.user_data.get("collection_page", 0)
 
-    if not source_type or not source_name:
+    if not source_name:
         return
 
-    rows = db.execute("""
-        SELECT c.id, c.name
+    items = db.execute("""
+        SELECT c.id, c.name, c.rarity
         FROM characters c
         JOIN collections col ON col.character_id=c.id
-        WHERE col.user_id=? AND c.source_type=? AND c.source_name=?
+        WHERE col.user_id=?
+          AND UPPER(c.source_type)=?
+          AND c.source_name=?
         ORDER BY c.id
-    """, (user_id, source_type, source_name)).fetchall()
+    """, (user_id, category, source_name)).fetchall()
 
-    total = db.execute("""
-        SELECT COUNT(*) FROM characters
-        WHERE source_type=? AND source_name=?
-    """, (source_type, source_name)).fetchone()[0]
-
-    owned = len(rows)
-    percent = round(owned * 100 / total) if total else 0
-    pages = max(1, (owned + 14) // 15)
-    page = max(0, min(page, pages - 1))
+    per_page = 15
+    total_pages = max(1, (len(items) + per_page - 1) // per_page)
+    page = max(0, min(
+        context.user_data.get("collection_page", 0),
+        total_pages - 1
+    ))
     context.user_data["collection_page"] = page
 
-    current_rows = rows[page * 15:(page + 1) * 15]
+    selected = items[page * per_page:(page + 1) * per_page]
 
     lines = [
         f"📚 {source_name}",
-        f"📦 Owned: {owned}/{total} · {percent}%",
-        f"📄 Page {page + 1}/{pages}",
+        f"🌸 {category} · {len(items)} owned",
+        f"📄 Page {page + 1}/{total_pages}",
         "",
         "Select an item:"
     ]
 
-    keyboard = []
-    for item_id, name in current_rows:
-        lines.append(f"#{item_id} · {name}")
-        keyboard.append([
+    buttons = []
+    for item_id, name, rarity in selected:
+        safe_name = str(name)[:32]
+        lines.append(f"#{item_id} · {safe_name} · {rarity}")
+        buttons.append([
             InlineKeyboardButton(
-                f"#{item_id} · {name[:35]}",
+                f"#{item_id} · {safe_name}",
                 callback_data=f"colitem|{item_id}"
             )
         ])
 
-    nav = []
+    navigation = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data="colpage|prev"))
-    if page + 1 < pages:
-        nav.append(InlineKeyboardButton("Next ➡️", callback_data="colpage|next"))
-    if nav:
-        keyboard.append(nav)
+        navigation.append(
+            InlineKeyboardButton("⬅️ Previous", callback_data="colpage|prev")
+        )
+    if page < total_pages - 1:
+        navigation.append(
+            InlineKeyboardButton("Next ➡️", callback_data="colpage|next")
+        )
+    if navigation:
+        buttons.append(navigation)
 
-    keyboard.append([
-        InlineKeyboardButton("⬅️ Sources", callback_data="colhome")
+    buttons.append([
+        InlineKeyboardButton("⬅️ Sources", callback_data="colback"),
+        InlineKeyboardButton("🏠 Home", callback_data="colhome")
     ])
 
-    markup = InlineKeyboardMarkup(keyboard)
-
-    if edit:
-        await message.edit_text("\n".join(lines), reply_markup=markup)
-    else:
-        await message.reply_text("\n".join(lines), reply_markup=markup)
+    await collection_update(
+        query, context,
+        "\n".join(lines),
+        InlineKeyboardMarkup(buttons)
+    )
 
 
 async def collection_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1237,24 +1343,23 @@ async def collection_page_callback(update: Update, context: ContextTypes.DEFAULT
     await query.answer()
 
     page = context.user_data.get("collection_page", 0)
+
     if query.data.endswith("next"):
         page += 1
     else:
         page = max(0, page - 1)
 
     context.user_data["collection_page"] = page
-    await show_collection_source_page(
-        query.message, context, query.from_user.id, edit=True
-    )
+    await collection_show_items(query, context)
 
 
 async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
 
     try:
         item_id = int(query.data.split("|")[1])
     except (ValueError, IndexError):
+        await query.answer("Invalid item.", show_alert=True)
         return
 
     item = db.execute("""
@@ -1262,41 +1367,78 @@ async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT
                c.source_type, c.source_name
         FROM characters c
         JOIN collections col ON col.character_id=c.id
-        WHERE col.user_id=? AND c.id=?
-    """, (query.from_user.id, item_id)).fetchone()
+        WHERE c.id=? AND col.user_id=?
+    """, (item_id, query.from_user.id)).fetchone()
 
     if not item:
-        await query.message.reply_text("This item is not in your collection.")
+        await query.answer("You don't own this item.", show_alert=True)
         return
 
-    item_id, name, file_id, media_type, rarity, source_type, source_name = item
+    await query.answer()
+
+    item_id, name, file_id, media_type, rarity, category, source = item
 
     caption = (
-        f"🌸 {name}\n"
+        f"🌸 {name}\n\n"
         f"🔢 Code: #{item_id}\n"
         f"⭐ Rarity: {rarity}\n"
-        f"📚 {source_type} · {source_name}"
+        f"📂 Category: {category}\n"
+        f"📚 Source: {source}"
     )
 
+    if not file_id:
+        caption += "\n\n🖼 Media unavailable"
+
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("⬅️ Back to list", callback_data="colback")
+        InlineKeyboardButton("⬅️ Back to items", callback_data="colitemback")
     ]])
 
-    if media_type == "video":
-        await query.message.reply_video(
-            video=file_id, caption=caption, reply_markup=keyboard
-        )
-    else:
-        await query.message.reply_photo(
-            photo=file_id, caption=caption, reply_markup=keyboard
-        )
+    media = (media_type or "photo", file_id) if file_id else None
+    await collection_update(query, context, caption, keyboard, media)
+
+
+async def collection_item_back_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    await collection_show_items(query, context)
 
 
 async def collection_back_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    await show_collection_source_page(
-        query.message, context, query.from_user.id
+
+    category = context.user_data.get("collection_category", "GAME")
+
+    sources = db.execute("""
+        SELECT c.source_name, COUNT(DISTINCT c.id)
+        FROM characters c
+        JOIN collections col ON col.character_id=c.id
+        WHERE col.user_id=? AND UPPER(c.source_type)=?
+        GROUP BY c.source_name
+        HAVING COUNT(DISTINCT c.id)>0
+        ORDER BY c.source_name COLLATE NOCASE
+    """, (query.from_user.id, category)).fetchall()
+
+    context.user_data["collection_sources"] = [
+        row[0] for row in sources
+    ]
+
+    buttons = [
+        [InlineKeyboardButton(
+            f"📚 {name} · {count}",
+            callback_data=f"colsource|{i}"
+        )]
+        for i, (name, count) in enumerate(sources)
+    ]
+
+    buttons.append([
+        InlineKeyboardButton("🏠 Home", callback_data="colhome")
+    ])
+
+    await collection_update(
+        query, context,
+        f"🌸 {category} COLLECTION\n\nChoose a source:",
+        InlineKeyboardMarkup(buttons)
     )
 
 
@@ -1304,25 +1446,31 @@ async def collection_home_callback(update: Update, context: ContextTypes.DEFAULT
     query = update.callback_query
     await query.answer()
 
-    user_id = query.from_user.id
-    total = db.execute("SELECT COUNT(*) FROM characters").fetchone()[0]
-    owned = db.execute("""
-        SELECT COUNT(DISTINCT character_id)
-        FROM collections WHERE user_id=?
-    """, (user_id,)).fetchone()[0]
+    text, keyboard = collection_home_text(query.from_user.id)
+    cover, favorite = collection_home_cover(query.from_user.id)
 
-    percent = round(owned * 100 / total) if total else 0
-    keyboard = [
-        [InlineKeyboardButton("🎮 GAME", callback_data="colcat|GAME")],
-        [InlineKeyboardButton("🎌 ANIME", callback_data="colcat|ANIME")]
-    ]
+    caption = text
+    if favorite:
+        caption = (
+            "⭐ ACTIVE FAVORITE\n"
+            f"🌸 {favorite[1]} · #{favorite[0]}\n"
+            f"⭐ Rarity: {favorite[4]}\n\n{text}"
+        )
+    elif cover:
+        caption = (
+            f"🌸 YOUR COLLECTION\n"
+            f"⭐ Featured item: {cover[1]} · #{cover[0]}\n\n{text}"
+        )
 
-    await query.edit_message_text(
-        f"🌸 YOUR GACHA COLLECTION 🌸\n\n"
-        f"📦 Owned: {owned}/{total}\n"
-        f"🏆 Completion: {percent}%\n\nChoose a category:",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
+    media = None
+    if cover and cover[2]:
+        media = (cover[3] or "photo", cover[2])
+
+    await collection_update(query, context, caption, keyboard, media)
+    context.user_data["collection_category"] = None
+    context.user_data["collection_source"] = None
+    context.user_data["collection_page"] = 0
+
 
 async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -1920,6 +2068,12 @@ def main():
         CallbackQueryHandler(
             collection_home_callback,
             pattern=r"^colhome$"
+        )
+    )
+    app.add_handler(
+        CallbackQueryHandler(
+            collection_item_back_callback,
+            pattern=r"^colitemback$"
         )
     )
 
