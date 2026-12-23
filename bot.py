@@ -1572,7 +1572,8 @@ def main():
         )
     )
 
-    app.add_handler(CommandHandler("rename", rename_item))\n    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("rename", rename_item))
+    app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
     app.add_handler(CommandHandler("vip", vip_command))
