@@ -81,6 +81,32 @@ def migrate_database():
     if "media_type" not in columns:
         db.execute("ALTER TABLE characters ADD COLUMN media_type TEXT DEFAULT 'photo'")
 
+    
+    if "source_type" not in columns:
+        db.execute("ALTER TABLE characters ADD COLUMN source_type TEXT DEFAULT 'GAME'")
+    if "source_name" not in columns:
+        db.execute("ALTER TABLE characters ADD COLUMN source_name TEXT DEFAULT ''")
+
+    source_groups = {
+        "Mobile Legends": [1,2,3,4,5,6,7,8,10,11,12,13,14,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,52,53,54,55,56,58,59,60,61],
+        "Genshin Impact": [9,15,16],
+        "Honor of Kings": [47,48,49,50,51],
+        "Wuthering Waves": [57],
+        "Bloodborne": [62,66],
+        "Sekiro": [63,64,65],
+    }
+    for source_name, ids in source_groups.items():
+        marks = ",".join("?" for _ in ids)
+        db.execute(
+            f"UPDATE characters SET source_type='GAME', source_name=? WHERE id IN ({marks}) AND (source_name IS NULL OR source_name='')",
+            [source_name, *ids]
+        )
+
+    db.execute("""
+        UPDATE characters
+        SET source_type='ANIME', source_name='Bleach'
+        WHERE id=67 AND (source_name IS NULL OR source_name='')
+    """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS rarity_weights (
             rarity TEXT PRIMARY KEY,
@@ -289,14 +315,14 @@ async def gallery_inline_query(update, context):
     search = (query.query or "").strip().casefold()
 
     rows = db.execute("""
-        SELECT id, name, photo, rarity, item_type, media_type
+        SELECT id, name, photo, rarity, item_type, media_type, source_type, source_name
         FROM characters
         ORDER BY id
     """).fetchall()
 
     results = []
 
-    for item_id, name, file_id, rarity, item_type, media_type in rows:
+    for item_id, name, file_id, rarity, item_type, media_type, source_type, source_name in rows:
         if search and search not in name.casefold():
             continue
 
@@ -321,6 +347,8 @@ async def gallery_inline_query(update, context):
             f"   └ {html.escape(rarity.upper())}\n\n"
             f"{item_icon} CATEGORY\n"
             f"   └ {item_label}\n\n"
+            f"{'🌸 ANIME' if source_type == 'ANIME' else '🎮 GAME'}\n"
+            f"   └ {html.escape(source_name or 'Unknown')}\n\n"
             "🆔 CODE\n"
             f"   └ {item_id}\n\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
@@ -566,63 +594,52 @@ async def bot_stats(update, context):
     )
 
 
+
 async def add_character(update, context):
     user = update.effective_user
     msg = update.message
 
     if user.id != OWNER_ID:
-
         return
 
-    match = re.match(
-        r"/add(?:@\w+)?\s+(.+)",
-        msg.caption or "",
-        re.IGNORECASE
-    )
-
+    match = re.match(r"/add(?:@\w+)?\s+(.+)", msg.caption or "", re.IGNORECASE)
     if not match:
-        await msg.reply_text(
-            "Send a photo with caption:\n/add CharacterName [Rarity]"
-        )
+        await msg.reply_text("Format: /add Name | GAME/ANIME | Source")
         return
 
-    parts = match.group(1).strip().rsplit(maxsplit=1)
-
-    valid_rarities = [
-        "Common",
-        "Uncommon",
-        "Rare",
-        "Epic",
-        "Legendary",
-        "Mythical",
-        "Secret",
-        "Ultra"
-    ]
-
-    if len(parts) == 2 and parts[-1].lower() in [
-        r.lower() for r in valid_rarities
-    ]:
-        name = parts[0]
-        rarity = next(
-            r for r in valid_rarities
-            if r.lower() == parts[-1].lower()
-        )
+    parts = [x.strip() for x in match.group(1).split("|")]
+    if len(parts) == 3:
+        name, source_type, source_name = parts
+        source_type = source_type.upper()
+        if source_type not in ("GAME", "ANIME") or not name or not source_name:
+            await msg.reply_text("Use: /add Name | GAME/ANIME | Source")
+            return
+    elif len(parts) == 1:
+        name, source_type, source_name = parts[0], "GAME", ""
     else:
-        name = match.group(1).strip()
-        rarity = "Common"
+        await msg.reply_text("Use: /add Name | GAME/ANIME | Source")
+        return
+
+    valid_rarities = ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Secret", "Ultra"]
+    name_parts = name.rsplit(maxsplit=1)
+    rarity = "Common"
+    if len(name_parts) == 2 and name_parts[-1].lower() in [r.lower() for r in valid_rarities]:
+        name = name_parts[0]
+        rarity = next(r for r in valid_rarities if r.lower() == name_parts[-1].lower())
 
     photo = msg.photo[-1].file_id
-
-    db.execute(
-        "INSERT INTO characters (name, photo, rarity) VALUES (?, ?, ?)",
-        (name, photo, rarity)
-    )
+    db.execute("""
+        INSERT INTO characters (name, photo, rarity, source_type, source_name)
+        VALUES (?, ?, ?, ?, ?)
+    """, (name, photo, rarity, source_type, source_name))
     db.commit()
 
     await msg.reply_text(
         f"✅ Character added: {name}\n"
-        f"🌟 Rarity: {rarity}"
+        f"🌟 Rarity: {rarity}\n"
+        f"{'🌸 ANIME' if source_type == 'ANIME' else '🎮 GAME'}: {source_name or 'Unknown'}"
     )
+
 
 def choose_character(item_type=None):
     rarities = db.execute("""
@@ -1222,27 +1239,35 @@ async def set_rarity_callback(
     await query.edit_message_text(
         f"✅ Character rarity changed to {rarity}!"
     )
+
 async def add_film(update, context):
     msg = update.effective_message
     user = update.effective_user
 
-    if user.id != OWNER_ID:
+    if not user or user.id != OWNER_ID:
         return
     if not msg or not msg.video:
         return
 
-    match = re.match(
-        r"/addfilm(?:@\w+)?\s+(.+)",
-        msg.caption or "",
-        re.IGNORECASE
-    )
+    match = re.match(r"/addfilm(?:@\w+)?\s+(.+)", msg.caption or "", re.IGNORECASE)
     if not match:
-        await msg.reply_text("Caption format: /addfilm FilmName")
+        await msg.reply_text("Format: /addfilm Title | GAME/ANIME | Source")
         return
 
-    title = match.group(1).strip()
-    file_id = msg.video.file_id
+    parts = [x.strip() for x in match.group(1).split("|")]
+    if len(parts) == 3:
+        title, source_type, source_name = parts
+        source_type = source_type.upper()
+        if source_type not in ("GAME", "ANIME") or not title or not source_name:
+            await msg.reply_text("Use: /addfilm Title | GAME/ANIME | Source")
+            return
+    elif len(parts) == 1:
+        title, source_type, source_name = parts[0], "GAME", ""
+    else:
+        await msg.reply_text("Use: /addfilm Title | GAME/ANIME | Source")
+        return
 
+    file_id = msg.video.file_id
     exists = db.execute("""
         SELECT id FROM characters
         WHERE name = ? AND item_type = 'edit'
@@ -1254,9 +1279,9 @@ async def add_film(update, context):
 
     db.execute("""
         INSERT INTO characters
-        (name, photo, rarity, item_type, media_type)
-        VALUES (?, ?, 'Common', 'edit', 'video')
-    """, (title, file_id))
+        (name, photo, rarity, item_type, media_type, source_type, source_name)
+        VALUES (?, ?, 'Common', 'edit', 'video', ?, ?)
+    """, (title, file_id, source_type, source_name))
 
     db.execute(
         "INSERT INTO pass_films (title, file_id) VALUES (?, ?)",
@@ -1265,11 +1290,9 @@ async def add_film(update, context):
     db.commit()
 
     await msg.reply_text(
-        f"🎬 Edit added successfully: {title}\nRarity: Common"
+        f"🎬 Edit added successfully: {title}\n"
+        f"{'🌸 ANIME' if source_type == 'ANIME' else '🎮 GAME'}: {source_name or 'Unknown'}"
     )
-
-
-
 
 
 async def rename_item(update, context):
