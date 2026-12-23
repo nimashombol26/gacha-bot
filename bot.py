@@ -88,8 +88,8 @@ def migrate_database():
         db.execute("ALTER TABLE characters ADD COLUMN source_name TEXT DEFAULT ''")
 
     source_groups = {
-        "Mobile Legends": [1,2,3,4,5,6,7,8,10,11,12,13,14,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,52,53,54,55,56,58,59,60,61],
-        "Genshin Impact": [9,15,16],
+        "Mobile Legends": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,52,53,54,55,56,58,59,60,61],
+        "Genshin Impact": [15,16],
         "Honor of Kings": [47,48,49,50,51],
         "Wuthering Waves": [57],
         "Bloodborne": [62,66],
@@ -101,6 +101,12 @@ def migrate_database():
             f"UPDATE characters SET source_type='GAME', source_name=? WHERE id IN ({marks}) AND (source_name IS NULL OR source_name='')",
             [source_name, *ids]
         )
+
+    db.execute("""
+        UPDATE characters
+        SET source_type='GAME', source_name='Mobile Legends'
+        WHERE id=9 AND name='Dori'
+    """)
 
     db.execute("""
         UPDATE characters
