@@ -154,25 +154,32 @@ def migrate_collection_tables():
     db.execute("BEGIN IMMEDIATE")
     try:
         collection_info = db.execute("PRAGMA table_info(collections)").fetchall()
-        collection_pk = [row[1] for row in sorted(collection_info, key=lambda row: row[5]) if row[5]]
+        collection_pk = [
+            row[1] for row in sorted(collection_info, key=lambda row: row[5]) if row[5]
+        ]
+        collection_columns = {row[1] for row in collection_info}
 
-        if collection_pk != ["user_id", "character_id"]:
-            db.execute("""
-                CREATE TABLE collections_new (
-                    chat_id INTEGER NOT NULL DEFAULT 0,
-                    user_id INTEGER NOT NULL,
-                    character_id INTEGER NOT NULL,
-                    PRIMARY KEY (user_id, character_id)
-                )
-            """)
-            db.execute("""
-                INSERT OR IGNORE INTO collections_new
-                    (chat_id, user_id, character_id)
-                SELECT 0, user_id, character_id
-                FROM collections
-                WHERE user_id IS NOT NULL AND character_id IS NOT NULL
-                ORDER BY rowid
-            """)
+        if collection_pk != ["user_id", "character_id"] or "quantity" not in collection_columns:
+            quantity_expr = (
+                "SUM(COALESCE(quantity, 1))"
+                if "quantity" in collection_columns else "COUNT(*)"
+            )
+            db.execute(
+                "CREATE TABLE collections_new ("
+                "chat_id INTEGER NOT NULL DEFAULT 0, "
+                "user_id INTEGER NOT NULL, "
+                "character_id INTEGER NOT NULL, "
+                "quantity INTEGER NOT NULL DEFAULT 1, "
+                "PRIMARY KEY (user_id, character_id))"
+            )
+            db.execute(
+                "INSERT INTO collections_new "
+                "(chat_id, user_id, character_id, quantity) "
+                "SELECT 0, user_id, character_id, " + quantity_expr +
+                " FROM collections "
+                "WHERE user_id IS NOT NULL AND character_id IS NOT NULL "
+                "GROUP BY user_id, character_id"
+            )
             db.execute("DROP TABLE collections")
             db.execute("ALTER TABLE collections_new RENAME TO collections")
 
@@ -359,7 +366,7 @@ async def vip_command(update, context):
     expiry_text = expiry.strftime("%Y/%m/%d")
 
     await update.effective_message.reply_text(
-        "✅ ۷ روز به شومبول پس کاربر اضافه شد.\\n"
+        "✅ ۷ روز به شومبول پس کاربر اضافه شد.\n"
         f"شناسه کاربر: {target_id}\\n"
         f"تاریخ انقضا: {expiry_text}"
     )
@@ -412,7 +419,7 @@ async def gallery_inline_query(update, context):
         kind = "edit" if item_type == "edit" else "photo"
 
         owners = db.execute("""
-            SELECT DISTINCT c.user_id, p.first_name, p.username
+            SELECT c.user_id, p.first_name, p.username, c.quantity
             FROM collections c
             LEFT JOIN players p ON p.user_id = c.user_id
             WHERE c.character_id = ?
@@ -439,13 +446,13 @@ async def gallery_inline_query(update, context):
         )
 
         if owners:
-            for uid, first_name, username in owners:
+            for uid, first_name, username, quantity in owners:
                 display = "@" + username if username else (
                     first_name or f"User {uid}"
                 )
                 line = (
                     f'• <a href="tg://user?id={uid}">'
-                    f'{html.escape(display)}</a>\n'
+                    f'{html.escape(display)}</a> {quantity}x\n'
                 )
                 if len(caption) + len(line) > 950:
                     caption += "• ...\n"
@@ -506,7 +513,7 @@ async def gallery_chosen_result(update, context):
     kind = "edit" if item_type == "edit" else "photo"
 
     owners = db.execute("""
-        SELECT DISTINCT c.user_id, p.first_name, p.username
+        SELECT c.user_id, p.first_name, p.username, c.quantity
         FROM collections c
         LEFT JOIN players p ON p.user_id = c.user_id
         WHERE c.character_id = ?
@@ -521,13 +528,13 @@ async def gallery_chosen_result(update, context):
     )
 
     if owners:
-        for uid, first_name, username in owners:
+        for uid, first_name, username, quantity in owners:
             display = "@" + username if username else (
                 first_name or f"User {uid}"
             )
             info += (
                 f'• <a href="tg://user?id={uid}">'
-                f'{html.escape(display)}</a>\n'
+                f'{html.escape(display)}</a> {quantity}x\n'
             )
     else:
         info += "Nobody yet"
@@ -565,7 +572,7 @@ async def gallery_info_callback(update, context):
     is_edit = item_type == "edit"
 
     owners = db.execute("""
-        SELECT DISTINCT c.user_id, p.first_name, p.username
+        SELECT c.user_id, p.first_name, p.username, c.quantity
         FROM collections c
         LEFT JOIN players p ON p.user_id = c.user_id
         WHERE c.character_id = ?
@@ -584,9 +591,9 @@ async def gallery_info_callback(update, context):
     )
 
     if owners:
-        for uid, first_name, username in owners:
+        for uid, first_name, username, quantity in owners:
             display = "@" + username if username else (first_name or f"User {uid}")
-            info += f'• <a href="tg://user?id={uid}">{html.escape(display)}</a>\n'
+            info += f'• <a href="tg://user?id={uid}">{html.escape(display)}</a> {quantity}x\n'
     else:
         info += "Nobody yet"
 
@@ -971,6 +978,18 @@ async def spawnfilm(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await msg.reply_text(f"🎬 Edit spawn complete! Sent: {total}")
 
+def claim_name_matches(typed_name, character_name):
+    typed_tokens = re.findall(r"\w+", typed_name.casefold())
+    name_tokens = re.findall(r"\w+", character_name.casefold())
+
+    if not typed_tokens or not name_tokens:
+        return False
+
+    return typed_tokens == name_tokens or (
+        len(typed_tokens) == 1 and typed_tokens[0] in name_tokens
+    )
+
+
 async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat_id = update.effective_chat.id
@@ -999,7 +1018,7 @@ async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     selected = None
 
     for spawn_id, character_id, name in pending:
-        if typed_name.casefold() == name.casefold():
+        if claim_name_matches(typed_name, name):
             selected = (spawn_id, character_id, name)
             break
 
@@ -1011,20 +1030,15 @@ async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     spawn_id, character_id, name = selected
 
-    result = db.execute(
+    db.execute(
         """
-        INSERT OR IGNORE INTO collections
-        (chat_id, user_id, character_id)
-        VALUES (0, ?, ?)
+        INSERT INTO collections (chat_id, user_id, character_id, quantity)
+        VALUES (0, ?, ?, 1)
+        ON CONFLICT(user_id, character_id)
+        DO UPDATE SET quantity = collections.quantity + 1
         """,
         (user.id, character_id)
     )
-
-    if result.rowcount == 0:
-        await update.message.reply_text(
-            "🌸 You already own this character!"
-        )
-        return
 
     db.execute(
         "UPDATE spawns SET claimed_by=? WHERE id=?",
@@ -1280,7 +1294,7 @@ async def collection_show_items(query, context):
         return
 
     items = db.execute("""
-        SELECT c.id, c.name, c.rarity
+        SELECT c.id, c.name, c.rarity, col.quantity
         FROM characters c
         JOIN collections col ON col.character_id=c.id
         WHERE col.user_id=?
@@ -1308,12 +1322,12 @@ async def collection_show_items(query, context):
     ]
 
     buttons = []
-    for item_id, name, rarity in selected:
+    for item_id, name, rarity, quantity in selected:
         safe_name = str(name)[:32]
-        lines.append(f"#{item_id} · {safe_name} · {rarity}")
+        lines.append(f"#{item_id} · {safe_name} · {rarity} · {quantity}x")
         buttons.append([
             InlineKeyboardButton(
-                f"#{item_id} · {safe_name}",
+                f"#{item_id} · {safe_name} · {quantity}x",
                 callback_data=f"colitem|{item_id}"
             )
         ])
@@ -1359,7 +1373,6 @@ async def collection_page_callback(update: Update, context: ContextTypes.DEFAULT
 
 async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-
     try:
         item_id = int(query.data.split("|")[1])
     except (ValueError, IndexError):
@@ -1368,7 +1381,7 @@ async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT
 
     item = db.execute("""
         SELECT c.id, c.name, c.photo, c.media_type, c.rarity,
-               c.source_type, c.source_name
+               c.source_type, c.source_name, col.quantity
         FROM characters c
         JOIN collections col ON col.character_id=c.id
         WHERE c.id=? AND col.user_id=?
@@ -1379,12 +1392,12 @@ async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     await query.answer()
-
-    item_id, name, file_id, media_type, rarity, category, source = item
+    item_id, name, file_id, media_type, rarity, category, source, quantity = item
 
     caption = (
         f"🌸 {name}\n\n"
         f"🔢 Code: #{item_id}\n"
+        f"📦 Copies: {quantity}x\n"
         f"⭐ Rarity: {rarity}\n"
         f"📂 Category: {category}\n"
         f"📚 Source: {source}"
@@ -1399,7 +1412,6 @@ async def collection_item_callback(update: Update, context: ContextTypes.DEFAULT
 
     media = (media_type or "photo", file_id) if file_id else None
     await collection_update(query, context, caption, keyboard, media)
-
 
 async def collection_item_back_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -1848,23 +1860,15 @@ async def shombol_daily(update, context):
         await msg.reply_text("🎁 You already claimed today's Shombol reward!")
         return
 
-    available = db.execute(
-        """
+    available = db.execute("""
         SELECT id, name, photo
-        FROM characters c
-        WHERE c.rarity IN ('Secret', 'Mythical')
-        AND NOT EXISTS (
-            SELECT 1 FROM collections col
-            WHERE col.user_id=? AND col.character_id=c.id
-        )
-        """,
-        (user.id,)
-    ).fetchall()
+        FROM characters
+        WHERE rarity IN ('Secret', 'Mythical')
+    """).fetchall()
 
     if not available:
         await msg.reply_text(
-            "🌸 You already own every Secret and Mythical character! "
-            "Please wait until new characters are added."
+            "🌸 No Secret or Mythical characters are available right now."
         )
         return
 
@@ -1886,8 +1890,10 @@ async def shombol_daily(update, context):
 
         db.execute(
             """
-            INSERT OR IGNORE INTO collections (chat_id, user_id, character_id)
-            VALUES (0, ?, ?)
+            INSERT INTO collections (chat_id, user_id, character_id, quantity)
+            VALUES (0, ?, ?, 1)
+            ON CONFLICT(user_id, character_id)
+            DO UPDATE SET quantity = collections.quantity + 1
             """,
             (user.id, char_id)
         )
