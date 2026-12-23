@@ -1523,6 +1523,7 @@ async def set_bot_commands(app):
         BotCommand("characters", "Browse characters and edits"),
         BotCommand("leaderboard", "Global leaderboard"),
         BotCommand("stats", "View bot statistics"),
+        BotCommand("fav", "Add an item to your favorites"),
     ]
 
     await app.bot.set_my_commands(
@@ -1534,6 +1535,59 @@ async def set_bot_commands(app):
         commands,
         scope=BotCommandScopeAllGroupChats()
     )
+
+async def favorite_command(update, context):
+    user = update.effective_user
+    msg = update.effective_message
+
+    if not user or not msg:
+        return
+
+    if len(context.args) != 1:
+        await msg.reply_text("Usage: /fav CODE")
+        return
+
+    try:
+        character_id = int(context.args[0])
+    except ValueError:
+        await msg.reply_text("Please enter a valid item code.")
+        return
+
+    item = db.execute(
+        "SELECT id, name FROM characters WHERE id = ?",
+        (character_id,)
+    ).fetchone()
+
+    if not item:
+        await msg.reply_text(
+            f"No character or edit was found with code {character_id}."
+        )
+        return
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS favorites (
+            user_id INTEGER NOT NULL,
+            character_id INTEGER NOT NULL,
+            PRIMARY KEY (user_id, character_id)
+        )
+    """)
+
+    result = db.execute(
+        "INSERT OR IGNORE INTO favorites (user_id, character_id) VALUES (?, ?)",
+        (user.id, character_id)
+    )
+    db.commit()
+
+    if result.rowcount:
+        await msg.reply_text(
+            f"⭐ {item[1]} has been added to your favorites!"
+        )
+    else:
+        await msg.reply_text(
+            f"⭐ {item[1]} is already in your favorites."
+        )
+
+
 def main():
     app = (
         Application.builder()
@@ -1585,6 +1639,7 @@ def main():
         )
     )
     app.add_handler(CommandHandler("collection", collection))
+    app.add_handler(CommandHandler("fav", favorite_command))
 
     app.add_handler(
         CallbackQueryHandler(
