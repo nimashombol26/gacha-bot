@@ -685,7 +685,8 @@ async def send_character(context, chat_id, character):
                 caption = (
                     "✨ A NEW CHARACTER APPEARED! ✨\n\n"
                     "🌸 A mysterious character has appeared!\n\n"
-                    f"Rarity: {rarity.lower()}\n\n"
+                    f"Rarity: {rarity.lower()}\n"
+                    f"🆔 CODE: {char_id}\n\n"
                     "Use /claim YourGuess to catch it!"
                 )
 
