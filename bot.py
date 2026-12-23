@@ -102,11 +102,21 @@ def migrate_database():
             [source_name, *ids]
         )
 
-    db.execute("""
-        UPDATE characters
-        SET source_type='GAME', source_name='Mobile Legends'
-        WHERE id=9 AND name='Dori'
-    """)
+    source_fixes = [
+        (9, 'Dori', 'GAME', 'Mobile Legends'),
+        (69, 'Ichigo', 'ANIME', 'Bleach'),
+        (70, 'David & Lucy', 'ANIME', 'Cyberpunk'),
+        (71, 'Light Yagami & Misa', 'ANIME', 'Death Note'),
+        (72, 'Albert Wesker', 'GAME', 'Resident Evil'),
+        (73, 'Natsuki', 'GAME', 'Doki Doki Literature Club'),
+        (74, 'Naoya Zenin', 'ANIME', 'Jujutsu Kaisen'),
+        (75, 'Toji Zenin', 'ANIME', 'Jujutsu Kaisen'),
+    ]
+
+    db.executemany(
+        "UPDATE characters SET source_type=?, source_name=? WHERE id=? AND name=?",
+        [(kind, source, code, name) for code, name, kind, source in source_fixes]
+    )
 
     db.execute("""
         UPDATE characters
