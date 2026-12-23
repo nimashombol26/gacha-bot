@@ -19,6 +19,7 @@ from telegram.ext import (
     MessageHandler,
     CallbackQueryHandler,
     InlineQueryHandler,
+    ChosenInlineResultHandler,
     ContextTypes,
     filters
 )
@@ -301,12 +302,6 @@ async def gallery_inline_query(update, context):
         is_edit = item_type == "edit"
         kind = "Edit" if is_edit else "Character"
 
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "📋 اطلاعات آیتم",
-                callback_data=f"gallery_info:{item_id}"
-            )
-        ]])
 
         result_id = f"gallery_{item_id}"
         title = name[:64]
@@ -317,16 +312,14 @@ async def gallery_inline_query(update, context):
                 id=result_id,
                 video_file_id=file_id,
                 title=title,
-                description=description,
-                reply_markup=keyboard
+                description=description
             )
         else:
             result = InlineQueryResultCachedPhoto(
                 id=result_id,
                 photo_file_id=file_id,
                 title=title,
-                description=description,
-                reply_markup=keyboard
+                description=description
             )
 
         results.append(result)
@@ -339,6 +332,62 @@ async def gallery_inline_query(update, context):
         cache_time=0,
         is_personal=True
     )
+
+
+
+async def gallery_chosen_result(update, context):
+    chosen = update.chosen_inline_result
+    try:
+        item_id = int(chosen.result_id.split("_", 1)[1])
+    except (ValueError, IndexError):
+        return
+
+    row = db.execute(
+        "SELECT name, rarity, item_type FROM characters WHERE id = ?",
+        (item_id,)
+    ).fetchone()
+    if not row:
+        return
+
+    name, rarity, item_type = row
+    kind = "edit" if item_type == "edit" else "photo"
+
+    owners = db.execute("""
+        SELECT DISTINCT c.user_id, p.first_name, p.username
+        FROM collections c
+        LEFT JOIN players p ON p.user_id = c.user_id
+        WHERE c.character_id = ?
+        ORDER BY c.user_id
+    """, (item_id,)).fetchall()
+
+    info = (
+        f"Name: {html.escape(name)}\n"
+        f"Rarity: {html.escape(rarity)}\n"
+        f"Type: {kind}\n\n"
+        "Who own this:\n"
+    )
+
+    if owners:
+        for uid, first_name, username in owners:
+            display = "@" + username if username else (
+                first_name or f"User {uid}"
+            )
+            info += (
+                f'• <a href="tg://user?id={uid}">'
+                f'{html.escape(display)}</a>\n'
+            )
+    else:
+        info += "Nobody yet"
+
+    try:
+        await context.bot.send_message(
+            chat_id=chosen.from_user.id,
+            text=info,
+            parse_mode="HTML",
+            disable_web_page_preview=True
+        )
+    except Exception as e:
+        print(f"Gallery info message failed: {e}")
 
 
 async def gallery_info_callback(update, context):
@@ -1391,12 +1440,7 @@ def main():
     )
 
     app.add_handler(InlineQueryHandler(gallery_inline_query))
-    app.add_handler(
-        CallbackQueryHandler(
-            gallery_info_callback,
-            pattern=r"^gallery_info:\\d+$"
-        )
-    )
+    app.add_handler(ChosenInlineResultHandler(gallery_chosen_result))
 
 
 
@@ -1468,7 +1512,7 @@ def main():
     )
 
     print("Gacha Bot is running!")
-    app.run_polling()
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
