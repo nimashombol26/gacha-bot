@@ -321,6 +321,8 @@ async def gallery_inline_query(update, context):
             f"   └ {html.escape(rarity.upper())}\n\n"
             f"{item_icon} CATEGORY\n"
             f"   └ {item_label}\n\n"
+            "🆔 CODE\n"
+            f"   └ {item_id}\n\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
             "👑 OWNED BY\n"
         )
