@@ -1,3 +1,6 @@
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from io import BytesIO
+import hashlib
 import os
 import sqlite3
 import random
@@ -5,6 +8,7 @@ import logging
 import re
 import html
 import asyncio
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import jdatetime
@@ -148,6 +152,37 @@ def migrate_database():
 
 
 migrate_database()
+
+
+# LIMITED EVENTS DATABASE
+db.executescript("""
+CREATE TABLE IF NOT EXISTS event_characters (
+    character_id INTEGER PRIMARY KEY,
+    event_name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS event_sessions (
+    chat_id INTEGER PRIMARY KEY,
+    event_name TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    spawned_count INTEGER DEFAULT 0,
+    message_count INTEGER DEFAULT 0,
+    active INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS event_spawns (
+    spawn_id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    event_name TEXT NOT NULL
+);
+""")
+db.commit()
+
+cols = [r[1] for r in db.execute("PRAGMA table_info(event_spawns)")]
+if "session_started_at" not in cols:
+    db.execute("ALTER TABLE event_spawns ADD COLUMN session_started_at REAL")
+db.commit()
 
 
 def migrate_collection_tables():
@@ -731,6 +766,348 @@ async def add_character(update, context):
     )
 
 
+
+
+EVENT_NAMES = {
+    "christmas": ("Christmas", "Christmas Limited"),
+    "yalda": ("Yalda", "Yalda Limited"),
+    "halloween": ("Halloween", "Halloween Limited"),
+    "lunar new year": ("Lunar New Year", "Lunar New Year Limited"),
+    "valentine": ("Valentine", "Valentine Limited"),
+}
+
+
+async def add_event_character(update, context):
+    msg = update.effective_message
+    user = update.effective_user
+
+    if not user or user.id != OWNER_ID or not msg:
+        return
+
+    if not msg.photo and not msg.video:
+        return
+
+    match = re.match(
+        r"/Addevent(?:@\w+)?\s+(.+)",
+        msg.caption or "",
+        re.IGNORECASE
+    )
+    if not match:
+        await msg.reply_text(
+            "Format:\n"
+            "/Addevent Name | Event Name | ANIME/GAME | Source"
+        )
+        return
+
+    parts = [x.strip() for x in match.group(1).split("|")]
+    if len(parts) != 4:
+        await msg.reply_text(
+            "Format:\n"
+            "/Addevent Name | Event Name | ANIME/GAME | Source"
+        )
+        return
+
+    name, event_input, source_type, source_name = parts
+    event_data = EVENT_NAMES.get(event_input.lower())
+
+    if not event_data:
+        await msg.reply_text(
+            "Invalid event. Choose: Christmas, Yalda, Halloween, "
+            "Lunar New Year, Valentine."
+        )
+        return
+
+    event_name, rarity = event_data
+    source_type = source_type.upper()
+
+    if not name or not source_name or source_type not in ("ANIME", "GAME"):
+        await msg.reply_text("Invalid name, source type, or source.")
+        return
+
+    if msg.photo:
+        file_id = msg.photo[-1].file_id
+        media_type = "photo"
+        item_type = "character"
+    else:
+        file_id = msg.video.file_id
+        media_type = "video"
+        item_type = "edit"
+
+    db.execute("""
+        INSERT INTO characters
+        (name, photo, rarity, item_type, media_type, source_type, source_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (
+        name, file_id, rarity, item_type,
+        media_type, source_type, source_name
+    ))
+
+    character_id = db.execute(
+        "SELECT last_insert_rowid()"
+    ).fetchone()[0]
+
+    db.execute("""
+        INSERT INTO event_characters (character_id, event_name)
+        VALUES (?, ?)
+    """, (character_id, event_name))
+
+    db.commit()
+
+    await msg.reply_text(
+        f"✅ Event reward added!\n"
+        f"Name: {name}\n"
+        f"Event: {event_name}\n"
+        f"Rarity: {rarity}\n"
+        f"Type: {item_type.title()}\n"
+        f"Source: {source_type} - {source_name}"
+    )
+
+
+
+EVENT_THEMES = {
+    "Christmas": ("🎄", "🎅", "🎁", "❄️"),
+    "Yalda": ("🍉", "❤️", "🌙", "✨"),
+    "Halloween": ("🎃", "👻", "🕸️", "🦇"),
+    "Lunar New Year": ("🧧", "🐉", "🏮", "🧨"),
+    "Valentine": ("💝", "💌", "🌹", "❤️"),
+}
+
+def event_start_text(name):
+    a, b, c, d = EVENT_THEMES[name]
+    return (
+        f"{a} {name.upper()} LIMITED EVENT {a}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"{d} A special event has arrived!\n"
+        f"{c} Exclusive limited characters and edits await!\n"
+        f"{b} Don't miss your chance to collect them!\n\n"
+        "🌟 STATUS: ACTIVE\n"
+        f"{a} EVENT: {name}\n"
+        "🎁 AVAILABILITY: ALL PLAYERS\n\n"
+        "• Only 5 rewards will spawn!\n"
+        "• Every 10 messages spawn 1 event reward!\n"
+        "• The event ends after 5 spawns.\n"
+        "• You have 30 MINUTES to claim rewards!\n\n"
+        f"{d} Good luck, collectors!"
+    )
+
+def event_end_text(name):
+    a, b, c, d = EVENT_THEMES[name]
+    return (
+        f"{a} {name.upper()} EVENT ENDED {a}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"{d} The {name} Limited Event has officially ended!\n"
+        f"{c} All event rewards are no longer available.\n"
+        "🌟 EVENT STATUS: ENDED\n"
+        f"{b} EVENT: {name}\n\n"
+        "Thank you for participating!\n"
+        "✨ Stay tuned for the next Limited Event!"
+    )
+
+async def end_event_session(bot, chat_id, started_at=None):
+    row = db.execute(
+        "SELECT event_name, started_at FROM event_sessions WHERE chat_id=? AND active=1",
+        (chat_id,)
+    ).fetchone()
+    if not row:
+        return False
+    name, current_start = row
+    if started_at is not None and current_start != started_at:
+        return False
+
+    db.execute(
+        "UPDATE event_sessions SET active=0 WHERE chat_id=? AND started_at=?",
+        (chat_id, current_start)
+    )
+    db.execute("""
+        DELETE FROM spawns
+        WHERE id IN (
+            SELECT spawn_id FROM event_spawns
+            WHERE chat_id=? AND session_started_at=?
+        ) AND claimed_by IS NULL
+    """, (chat_id, current_start))
+    db.commit()
+
+    try:
+        await bot.send_message(chat_id, event_end_text(name))
+    except Exception:
+        logging.exception("Could not send event end message")
+    return True
+
+async def spawn_event_character(context, chat_id, name, started_at):
+    session = db.execute(
+        "SELECT active FROM event_sessions WHERE chat_id=? AND started_at=?",
+        (chat_id, started_at)
+    ).fetchone()
+    if not session or not session[0]:
+        return
+
+    candidates = db.execute("""
+        SELECT c.id, c.name, c.photo, c.media_type
+        FROM event_characters ec
+        JOIN characters c ON c.id=ec.character_id
+        WHERE ec.event_name=?
+    """, (name,)).fetchall()
+
+    if not candidates:
+        return
+
+    used = {r[0] for r in db.execute("""
+        SELECT s.character_id
+        FROM event_spawns e JOIN spawns s ON s.id=e.spawn_id
+        WHERE e.chat_id=? AND e.session_started_at=?
+    """, (chat_id, started_at)).fetchall()}
+
+    chosen = random.choice([x for x in candidates if x[0] not in used] or candidates)
+    spawn_id = await send_character(context, chat_id, chosen)
+    if not spawn_id:
+        return
+
+    db.execute("""
+        INSERT INTO event_spawns (spawn_id, chat_id, event_name, session_started_at)
+        VALUES (?, ?, ?, ?)
+    """, (spawn_id, chat_id, name, started_at))
+    db.execute("""
+        UPDATE event_sessions SET spawned_count=spawned_count+1
+        WHERE chat_id=? AND started_at=? AND active=1
+    """, (chat_id, started_at))
+    db.commit()
+
+    count = db.execute(
+        "SELECT spawned_count FROM event_sessions WHERE chat_id=? AND started_at=?",
+        (chat_id, started_at)
+    ).fetchone()
+    if count and count[0] >= 5:
+        await end_event_session(context.bot, chat_id, started_at)
+
+async def start_event(update, context):
+    msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    if not user or user.id != OWNER_ID or not msg or not chat:
+        return
+
+    args = list(context.args or [])
+    if len(args) < 2 or args[-1].lower() != "all":
+        await msg.reply_text("Format: /event EventName all")
+        return
+
+    data = EVENT_NAMES.get(" ".join(args[:-1]).lower())
+    if not data:
+        await msg.reply_text("Choose: Christmas, Yalda, Halloween, Lunar New Year, Valentine.")
+        return
+
+    name = data[0]
+    if chat.type == "private":
+        targets = [r[0] for r in db.execute(
+            "SELECT chat_id FROM groups_data WHERE chat_id < 0"
+        ).fetchall()]
+    else:
+        targets = [chat.id]
+
+    if not targets:
+        await msg.reply_text("No registered groups found.")
+        return
+
+    now = time.time()
+    started = failed = 0
+
+    for target in targets:
+        old = db.execute(
+            "SELECT started_at FROM event_sessions WHERE chat_id=? AND active=1",
+            (target,)
+        ).fetchone()
+        if old:
+            await end_event_session(context.bot, target, old[0])
+
+        db.execute("""
+            DELETE FROM spawns WHERE id IN
+            (SELECT spawn_id FROM event_spawns WHERE chat_id=?)
+            AND claimed_by IS NULL
+        """, (target,))
+        db.execute("DELETE FROM event_spawns WHERE chat_id=?", (target,))
+        db.execute("""
+            INSERT INTO event_sessions
+            (chat_id,event_name,started_at,expires_at,spawned_count,message_count,active)
+            VALUES (?,?,?,?,0,0,1)
+            ON CONFLICT(chat_id) DO UPDATE SET
+            event_name=excluded.event_name, started_at=excluded.started_at,
+            expires_at=excluded.expires_at, spawned_count=0,
+            message_count=0, active=1
+        """, (target, name, now, now + 1800))
+        db.commit()
+
+        try:
+            await context.bot.send_message(target, event_start_text(name))
+            started += 1
+        except Exception:
+            logging.exception("Could not start event in group")
+            db.execute(
+                "UPDATE event_sessions SET active=0 WHERE chat_id=? AND started_at=?",
+                (target, now)
+            )
+            db.commit()
+            failed += 1
+
+    await msg.reply_text(f"Event started in {started} group(s). Failed: {failed}.")
+
+async def endevent(update, context):
+    msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    if not user or user.id != OWNER_ID or not msg or not chat:
+        return
+
+    if chat.type == "private":
+        rows = db.execute(
+            "SELECT chat_id,started_at FROM event_sessions WHERE active=1"
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT chat_id,started_at FROM event_sessions WHERE chat_id=? AND active=1",
+            (chat.id,)
+        ).fetchall()
+
+    ended = 0
+    for cid, started in rows:
+        ended += bool(await end_event_session(context.bot, cid, started))
+    await msg.reply_text(f"Ended {ended} active event(s).")
+
+async def eventinfo(update, context):
+    chat = update.effective_chat
+    if chat.type == "private":
+        rows = db.execute(
+            "SELECT chat_id,event_name,expires_at,spawned_count FROM event_sessions WHERE active=1"
+        ).fetchall()
+        if not rows:
+            await update.effective_message.reply_text("There are no active events.")
+            return
+        lines = [
+            f"{name} — group {cid} — {count}/5 rewards — {max(0,int(exp-time.time()))}s left"
+            for cid, name, exp, count in rows
+        ]
+    else:
+        row = db.execute(
+            "SELECT event_name,expires_at,spawned_count FROM event_sessions WHERE chat_id=? AND active=1",
+            (chat.id,)
+        ).fetchone()
+        if not row:
+            await update.effective_message.reply_text("There is no active event in this chat.")
+            return
+        name, exp, count = row
+        lines = [f"{name} — {count}/5 rewards — {max(0,int(exp-time.time()))}s left"]
+
+    await update.effective_message.reply_text("🎉 ACTIVE EVENTS\n" + "\n".join(lines))
+
+async def event_expiry_watcher(app):
+    while True:
+        try:
+            rows = db.execute(
+                "SELECT chat_id,started_at FROM event_sessions WHERE active=1 AND expires_at<=?",
+                (time.time(),)
+            ).fetchall()
+            for cid, started in rows:
+                await end_event_session(app.bot, cid, started)
+        except Exception:
+            logging.exception("Event expiry watcher failed")
+        await asyncio.sleep(5)
+
+
 def choose_character(item_type=None):
     rarities = db.execute("""
         SELECT rarity, weight FROM rarity_weights
@@ -792,7 +1169,7 @@ async def send_character(context, chat_id, character):
                 caption = (
                     "✨ A NEW CHARACTER APPEARED! ✨\n\n"
                     "🌸 A mysterious character has appeared!\n\n"
-                    f"Rarity: {rarity.lower()}\n"
+                    f"Rarity: {rarity if rarity.endswith(chr(76) + chr(105) + chr(109) + chr(105) + chr(116) + chr(101) + chr(100)) else rarity.lower()}\n"
                     f"🆔 CODE: {char_id}\n\n"
                     "Use /claim YourGuess to catch it!"
                 )
@@ -993,6 +1370,15 @@ def claim_name_matches(typed_name, character_name):
 async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat_id = update.effective_chat.id
+
+    # Expire event rewards before processing any claim.
+    event = db.execute(
+        "SELECT started_at, expires_at FROM event_sessions WHERE chat_id=? AND active=1",
+        (chat_id,)
+    ).fetchone()
+    if event and time.time() >= event[1]:
+        await end_event_session(context.bot, chat_id, event[0])
+
 
     if not context.args:
         await update.message.reply_text(
@@ -1497,6 +1883,36 @@ async def count_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if (msg.caption or "").lower().startswith("/add"):
         return
 
+    # Independent limited-event counter
+    event = db.execute("""
+        SELECT event_name, started_at, expires_at, message_count
+        FROM event_sessions
+        WHERE chat_id=? AND active=1
+    """, (chat_id,)).fetchone()
+
+    if event:
+        event_name, event_started, event_expires, event_messages = event
+
+        if time.time() >= event_expires:
+            await end_event_session(context.bot, chat_id, event_started)
+        else:
+            event_messages += 1
+            if event_messages >= 10:
+                db.execute("""
+                    UPDATE event_sessions SET message_count=0
+                    WHERE chat_id=? AND started_at=?
+                """, (chat_id, event_started))
+                db.commit()
+                await spawn_event_character(
+                    context, chat_id, event_name, event_started
+                )
+            else:
+                db.execute("""
+                    UPDATE event_sessions SET message_count=?
+                    WHERE chat_id=? AND started_at=?
+                """, (event_messages, chat_id, event_started))
+                db.commit()
+
     db.execute(
         "INSERT OR IGNORE INTO groups_data (chat_id) VALUES (?)",
         (chat_id,)
@@ -1963,6 +2379,10 @@ async def set_bot_commands(app):
         BotCommand("leaderboard", "Global leaderboard"),
         BotCommand("stats", "View bot statistics"),
         BotCommand("fav", "Add an item to your favorites"),
+        BotCommand("event", "Start a limited event"),
+        BotCommand("endevent", "End a limited event"),
+        BotCommand("eventinfo", "View active events"),
+
     ]
 
     await app.bot.set_my_commands(
@@ -1974,6 +2394,7 @@ async def set_bot_commands(app):
         commands,
         scope=BotCommandScopeAllGroupChats()
     )
+    app.create_task(event_expiry_watcher(app))
 
 async def favorite_command(update, context):
     user = update.effective_user
@@ -2070,6 +2491,11 @@ def main():
 
     app.add_handler(CommandHandler("rename", rename_item))
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("event", start_event))
+    app.add_handler(CommandHandler("endevent", endevent))
+    app.add_handler(CommandHandler("eventcancel", endevent))
+    app.add_handler(CommandHandler("eventinfo", eventinfo))
+
     app.add_handler(CommandHandler("claim", claim))
     app.add_handler(CommandHandler("rarity", rarity_command))
     app.add_handler(CommandHandler("vip", vip_command))
@@ -2123,6 +2549,15 @@ def main():
             collection_item_back_callback,
             pattern=r"^colitemback$"
         )
+    )
+
+    app.add_handler(
+        MessageHandler(
+            (filters.PHOTO | filters.VIDEO)
+            & filters.CaptionRegex(r"^/Addevent(?:@\w+)?(?:\s|$)"),
+            add_event_character
+        ),
+        group=0
     )
 
     app.add_handler(CommandHandler("admin", admin_panel))
