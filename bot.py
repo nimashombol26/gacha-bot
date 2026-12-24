@@ -1,3 +1,5 @@
+import threading
+from webapp import app as web_app
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from io import BytesIO
 import hashlib
@@ -720,6 +722,76 @@ async def bot_stats(update, context):
 
 
 
+async def give_character(update, context):
+    user = update.effective_user
+    msg = update.effective_message
+
+    if not user or user.id != OWNER_ID or not msg:
+        return
+
+    if not msg.reply_to_message or not msg.reply_to_message.from_user:
+        await msg.reply_text("Reply to the target player's message.")
+        return
+
+    if len(context.args) < 2:
+        await msg.reply_text("Usage: Reply to player, then /give 100 Character Name")
+        return
+
+    try:
+        amount = int(context.args[0])
+    except ValueError:
+        await msg.reply_text("Amount must be a positive number.")
+        return
+
+    if amount <= 0:
+        await msg.reply_text("Amount must be greater than zero.")
+        return
+
+    target = msg.reply_to_message.from_user
+    character_name = " ".join(context.args[1:]).strip()
+
+    character = db.execute(
+        "SELECT id, name FROM characters WHERE name = ? COLLATE NOCASE",
+        (character_name,)
+    ).fetchone()
+
+    if not character:
+        await msg.reply_text(f"Character not found: {character_name}")
+        return
+
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """
+            INSERT INTO collections (chat_id, user_id, character_id, quantity)
+            VALUES (0, ?, ?, ?)
+            ON CONFLICT(user_id, character_id)
+            DO UPDATE SET quantity = collections.quantity + excluded.quantity
+            """,
+            (target.id, character[0], amount)
+        )
+        db.execute(
+            """
+            INSERT INTO players (user_id, first_name, username)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                first_name = excluded.first_name,
+                username = excluded.username
+            """,
+            (target.id, target.first_name or "Unknown", target.username)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.exception("Give character failed")
+        await msg.reply_text("❌ Could not give the character. Check bot logs.")
+        return
+
+    await msg.reply_text(
+        f"✅ Gave {amount} × {character[1]} to {target.first_name}."
+    )
+
+
 async def add_character(update, context):
     user = update.effective_user
     msg = update.message
@@ -941,6 +1013,14 @@ async def spawn_event_character(context, chat_id, name, started_at):
     if not session or not session[0]:
         return
 
+    spawned_count = db.execute(
+        "SELECT spawned_count FROM event_sessions WHERE chat_id=? AND started_at=?",
+        (chat_id, started_at)
+    ).fetchone()
+
+    if not spawned_count or spawned_count[0] >= 5:
+        return
+
     candidates = db.execute("""
         SELECT c.id, c.name, c.photo, c.media_type
         FROM event_characters ec
@@ -972,12 +1052,6 @@ async def spawn_event_character(context, chat_id, name, started_at):
     """, (chat_id, started_at))
     db.commit()
 
-    count = db.execute(
-        "SELECT spawned_count FROM event_sessions WHERE chat_id=? AND started_at=?",
-        (chat_id, started_at)
-    ).fetchone()
-    if count and count[0] >= 5:
-        await end_event_session(context.bot, chat_id, started_at)
 
 async def start_event(update, context):
     msg, user, chat = update.effective_message, update.effective_user, update.effective_chat
@@ -1444,7 +1518,28 @@ async def claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """,
         (user.id, user.first_name or "Unknown", user.username)
     )
+    event_spawn = db.execute(
+        "SELECT chat_id, session_started_at FROM event_spawns WHERE spawn_id=?",
+        (spawn_id,)
+    ).fetchone()
+
     db.commit()
+
+    if event_spawn:
+        event_chat_id, event_started_at = event_spawn
+        claimed_count = db.execute("""
+            SELECT COUNT(*)
+            FROM event_spawns e
+            JOIN spawns sp ON sp.id=e.spawn_id
+            WHERE e.chat_id=?
+              AND e.session_started_at=?
+              AND sp.claimed_by IS NOT NULL
+        """, (event_chat_id, event_started_at)).fetchone()[0]
+
+        if claimed_count >= 5:
+            await end_event_session(
+                context.bot, event_chat_id, event_started_at
+            )
 
     await update.message.reply_text(
         f"🎉 {user.first_name} caught {name}!\n"
@@ -2489,6 +2584,7 @@ def main():
         )
     )
 
+    app.add_handler(CommandHandler("give", give_character))
     app.add_handler(CommandHandler("rename", rename_item))
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("event", start_event))

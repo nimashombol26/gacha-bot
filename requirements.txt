@@ -1,2 +1,5 @@
 python-telegram-bot
 jdatetime
+Pillow
+
+Flask>=3.1,<4
